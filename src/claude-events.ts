@@ -2,7 +2,7 @@
  * Claude may send separate text and tool blocks for one assistant message.
  * Hold unclassified text until the next block or result establishes its phase.
  */
-import { count, eventQueue, object, string } from "./shared.js"
+import { count, eventQueue, object, string, toolError } from "./shared.js"
 import type { HarnessEvent } from "./index.js"
 
 type Frame = Record<string, unknown>
@@ -21,7 +21,9 @@ function usage(result: Frame, hasSubagents: boolean) {
   }
 }
 
-export function claudeEvents(send: (frame: object) => void, unattended: boolean) {
+export function claudeEvents(send: (frame: object) => void, unattended: boolean, localServer?: string) {
+  const prefix = localServer && "mcp__" + localServer + "__"
+  const toolName = (name: string) => prefix && name.startsWith(prefix) ? name.slice(prefix.length) : name
   const queue = eventQueue()
   const { emit } = queue
   const tools = new Map<string, Extract<HarnessEvent, { type: "tool-start" | "tool-end" }>>()
@@ -61,7 +63,7 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean)
       }
     }
     else if (!unattended) {
-      const answer = await queue.request({ type: "approval", id, name, input, reason: string(request.decision_reason) })
+      const answer = await queue.request({ type: "approval", id, name: toolName(name), input, reason: string(request.decision_reason) })
       if (answer && "approved" in answer && answer.approved) return respond({ behavior: "allow", updatedInput: input })
     }
     respond({ behavior: "deny", message: "Permission was not granted." })
@@ -82,7 +84,7 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean)
       }
       if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
         flush("commentary")
-        const tool = { type: "tool-start" as const, id: block.id, name: block.name, input: block.input }
+        const tool = { type: "tool-start" as const, id: block.id, name: toolName(block.name), input: block.input }
         hasSubagents ||= block.name === "Task" || block.name === "Agent"
         tools.set(block.id, tool)
         emit(tool)
@@ -91,7 +93,7 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean)
       if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
         const tool = tools.get(block.tool_use_id)
         if (!tool) continue
-        emit({ ...tool, type: "tool-end", output: block.content, error: block.is_error ? string(block.content) ?? "Tool failed" : undefined })
+        emit({ ...tool, type: "tool-end", output: block, error: block.is_error ? toolError(block.content) ?? "Tool failed" : undefined })
         tools.delete(block.tool_use_id)
       }
     }

@@ -3,6 +3,7 @@
  * match steering to this turn even when completion races the request.
  * Usage reports carry both the last response and the running token count.
  */
+import { object, string, toolError } from "./shared.js"
 import type { HarnessEvent, Turn } from "./index.js"
 import { identifier, record, type CodexConnection, type Message } from "./codex-rpc.js"
 
@@ -53,19 +54,31 @@ function reply({ method, params }: Message, response: Parameters<Turn["respond"]
   return { decision: response.approved ? "accept" : "decline" }
 }
 
-function tool(item: Message["params"], completed: boolean): HarnessEvent {
-  const kind = identifier(item.type).replace(/[A-Z]/g, letter => "_" + letter.toLowerCase())
+const shellWrapper = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh -l?c (?:'([\s\S]*)'|"([\s\S]*)")$/
+
+function commandTitle(command: unknown): string | undefined {
+  if (typeof command !== "string" || !command.trim()) return
+  const wrapped = shellWrapper.exec(command.trim())
+  if (!wrapped) return command.trim()
+  const [, single, double = ""] = wrapped
+  return single !== undefined ? single.replaceAll("'\\''", "'") : double.replaceAll(/\\(["\\$`])/g, "$1")
+}
+
+function tool(item: Message["params"], completed: boolean, localServer?: string): HarnessEvent {
+  const name = string(item.tool) ?? identifier(item.type).replace(/[A-Z]/g, letter => "_" + letter.toLowerCase())
+  const mcp = item.type === "mcpToolCall"
+  const server = mcp && string(item.server)
   const failed = item.status === "failed" || item.status === "declined"
   return {
-    type: completed ? "tool-end" : "tool-start", id: identifier(item.id),
-    name: typeof item.tool === "string" ? item.tool : kind,
-    title: typeof item.command === "string" ? item.command : undefined,
-    input: item.arguments ?? item, output: item.result ?? item, durationMs: number(item.durationMs),
-    error: failed ? message(item.error) ?? "Codex tool failed." : undefined,
+    type: completed ? "tool-end" : "tool-start", id: identifier(item.id), name,
+    title: server && server !== localServer ? server + " · " + name : commandTitle(item.command),
+    input: mcp ? item.arguments : item.arguments ?? item,
+    output: mcp ? item.result : item.result ?? item, durationMs: number(item.durationMs),
+    error: failed ? message(item.error) ?? toolError(object(item.result).content) ?? "Codex tool failed." : undefined,
   }
 }
 
-export function codexTurn(rpc: CodexConnection, threadId: string, id: string): Turn {
+export function codexTurn(rpc: CodexConnection, threadId: string, id: string, localServer?: string): Turn {
   const requests = new Map<string, Message>()
   const resolutions = new Map<string, HarnessEvent>()
   const phases = new Map<string, "commentary" | "final">()
@@ -120,7 +133,7 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string): T
           }
           else if (item.type === "subAgentActivity") yield { type: "task", id: key, kind: method, value: item }
           else if (["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"].includes(String(item.type))) {
-            yield tool(item, completed)
+            yield tool(item, completed, localServer)
           }
           break
         }

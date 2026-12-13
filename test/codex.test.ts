@@ -170,3 +170,25 @@ test("rejects account aliases, credential links and home conflicts without spawn
   expect(await readFile(join(shadowHomePath, "sessions"), "utf8")).toBe("keep")
   await expect(access(options.environment.LOG)).rejects.toMatchObject({ code: "ENOENT" })
 })
+
+test.each([
+  [String.raw`/bin/bash -lc 'echo '\''hi'\'''`, "echo 'hi'"],
+  [String.raw`/bin/zsh -lc "printf \"%s\" \$HOME"`, 'printf "%s" $HOME'],
+  ["pnpm test", "pnpm test"],
+])("unwraps %s and preserves named MCP calls, durations and failures", async (command, title) => {
+  const { options } = await fixture("tools")
+  const session = await nativeCodex.open({
+    ...options, mcp: async () => ({ name: "app", endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
+  })
+  const turn = await session.start({ text: command })
+  const events = []
+  for await (const event of turn.events) if (event.type === "tool-start" || event.type === "tool-end") events.push(event)
+  const call = { name: "lookup", input: { query: "books" }, title: "catalog · lookup" }
+  expect(events).toMatchObject([
+    { type: "tool-start", name: "command_execution", title, input: { command } },
+    { type: "tool-start", ...call },
+    { type: "tool-end", ...call, error: "Denied", durationMs: 42, output: { content: [{ text: "Denied" }] } },
+    { type: "tool-end", name: "lookup", error: "Invalid", output: null },
+  ])
+  expect(events.at(-1)?.title).toBeUndefined()
+})

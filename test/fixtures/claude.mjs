@@ -32,6 +32,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     continue
   }
+  if (frame.type === "user" && frame.message.content[0]?.text === "tools") {
+    const name = "mcp__catalog__lookup"
+    const input = { query: "books" }
+    assistant("a", "tool_use", { type: "tool_use", id: "tool", name, input })
+    ask("local", name, input)
+    continue
+  }
+  if (frame.response?.request_id === "local") {
+    send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tool", is_error: true, content: [{ type: "text", text: "Denied" }] }] } })
+    assistant("b", "tool_use", { type: "tool_use", id: "other", name: "mcp__outside__lookup", input: {} })
+    send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "other", content: "ok" }] } })
+    send({ type: "result", subtype: "success" })
+    continue
+  }
   if (frame.type === "user" && !frame.priority) {
     send({ type: "stream_event", event: { delta: { type: "thinking_delta", thinking: "Maybe" } } })
     assistant("a", null, { type: "text", text: "Checking" })

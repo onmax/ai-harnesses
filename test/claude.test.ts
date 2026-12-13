@@ -5,14 +5,14 @@ import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test } from "vitest"
 import { claudeCode } from "../src/index.js"
 
-async function fixture() {
+async function fixture(name?: string) {
   const cwd = await mkdtemp(join(tmpdir(), "claude-fixture-"))
   onTestFinished(() => rm(cwd, { force: true, recursive: true }))
   const LOG = join(cwd, "log")
   const agent = (key: string) => claudeCode({
     command: process.execPath, cwd, args: [fileURLToPath(new URL("fixtures/claude.mjs", import.meta.url)), "--add-dir", cwd],
     environment: { LOG, ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: "https://gateway.invalid" },
-    mcp: async () => ({ endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
+    mcp: async () => ({ name, endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
   })
   return { agent, cwd, frames: async () => (await readFile(LOG, "utf8")).trim().split("\n").map(line => JSON.parse(line)) }
 }
@@ -79,6 +79,28 @@ test("holds the original result until Claude answers the queued correction", asy
     { type: "text", phase: "commentary", text: "Initial" },
     { type: "text", phase: "final", text: "Updated" },
     { type: "usage", tokens: { inputTokens: 50, outputTokens: 8, cachedInputTokens: 10, cacheCreationTokens: 6 } },
+    { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test("keeps local MCP tools addressable and preserves other server namespaces and failure details", async () => {
+  const { agent } = await fixture("catalog")
+  const session = await agent("fixture").open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "tools" })
+  const seen = []
+  for await (const event of turn.events) {
+    seen.push(event)
+    if (event.type === "approval") await turn.respond(event.id, { approved: true })
+  }
+  const input = { query: "books" }
+  expect(seen).toMatchObject([
+    { type: "tool-start", name: "lookup", input },
+    { type: "approval", name: "lookup", input },
+    { type: "decision", approved: true },
+    { type: "tool-end", name: "lookup", input, error: "Denied", output: { content: [{ text: "Denied" }] } },
+    { type: "tool-start", name: "mcp__outside__lookup" },
+    { type: "tool-end", name: "mcp__outside__lookup", output: { content: "ok" } },
     { type: "terminal", outcome: "completed" },
   ])
 })

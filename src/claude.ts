@@ -67,9 +67,9 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
   }
   return {
     control, close: process.close,
-    start(sessionId: string, content: object[], unattended: boolean) {
+    start(sessionId: string, content: object[], unattended: boolean, localServer?: string) {
       if (active && !active.queue.done) throw new Error("A Claude turn is already running")
-      const turn = active = claudeEvents(send, unattended)
+      const turn = active = claudeEvents(send, unattended, localServer)
       const { id, events, respond } = turn.queue
       const user = { type: "user", session_id: sessionId, parent_tool_use_id: null }
       send({ ...user, uuid: id, message: { role: "user", content } })
@@ -139,7 +139,8 @@ export const nativeClaudeCode: Driver = {
     options.onConnect({ close })
     try {
       const mcp = await options.mcp?.()
-      const mcpServers = mcp && { [mcp.name ?? "tools"]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
+      const server = mcp?.name ?? "tools"
+      const mcpServers = mcp && { [server]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
       const initialize = () => cli.control({ subtype: "initialize", mcpServers })
       const init = await initialize().catch(async error => {
         if (!(error instanceof MissingConversation) || sessionId !== cursor) throw error
@@ -158,7 +159,7 @@ export const nativeClaudeCode: Driver = {
           return cli.start(actual, [
             ...images.map(({ data, mimeType }) => ({ type: "image", source: { type: "base64", media_type: mimeType, data } })),
             { type: "text", text },
-          ], options.approvalPolicy === "never")
+          ], options.approvalPolicy === "never", mcp && server)
         },
       }
     }

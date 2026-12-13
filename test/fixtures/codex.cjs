@@ -41,6 +41,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       event("item/completed", { item: { ...item, text: "Checking" } })
       reply({ turn: { id: turnId } })
       if (process.env.SCENARIO === "interrupt") return
+      if (process.env.SCENARIO === "tools") {
+        const command = params.input[0].text
+        event("item/started", { item: { id: "shell", type: "commandExecution", command } })
+        const call = { id: "search", type: "mcpToolCall", server: "catalog", tool: "lookup", arguments: { query: "books" } }
+        event("item/started", { item: { ...call, status: "inProgress" } })
+        event("item/completed", { item: { ...call, status: "failed", durationMs: 42, result: { content: [{ type: "text", text: "Denied" }] } } })
+        event("item/completed", { item: { ...call, id: "local", server: "app", status: "failed", result: null, error: { message: "Invalid" } } })
+        return complete("completed")
+      }
       event("item/commandExecution/requestApproval", { command: "pwd" }, 7)
       return
     }

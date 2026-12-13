@@ -103,12 +103,13 @@ export const nativeCodex = {
       const attachmentsDirectory = await directory
       await rpc.initialize()
       const mcp = await options.mcp?.()
+      const server = mcp?.name ?? "tools"
       if (skillRoots?.length) await rpc.request("skills/extraRoots/set", { extraRoots: skillRoots })
       const policy = policies[options.runtimeMode]
       const approvals = { approvalPolicy: options.approvalPolicy ?? policy.approvalPolicy, approvalsReviewer: "user" }
       const params = {
         cwd, model, ...approvals, sandbox: policy.sandbox,
-        config: mcp && { mcp_servers: { [mcp.name ?? "tools"]: { url: mcp.endpoint, http_headers: { Authorization: mcp.authorizationHeader } } } },
+        config: mcp && { mcp_servers: { [server]: { url: mcp.endpoint, http_headers: { Authorization: mcp.authorizationHeader } } } },
       }
       let result
       if (typeof cursor === "string" && cursor) {
@@ -131,7 +132,7 @@ export const nativeCodex = {
           const { turn } = await rpc.request("turn/start", {
             threadId, input, model, ...approvals, sandboxPolicy: options.sandboxPolicy ?? policy.sandboxPolicy,
           })
-          return codexTurn(rpc, threadId, identifier(record(turn).id))
+          return codexTurn(rpc, threadId, identifier(record(turn).id), mcp && server)
         },
       }
     }

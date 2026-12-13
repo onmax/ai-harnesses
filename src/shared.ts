@@ -67,6 +67,11 @@ export function object(value: unknown): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value))
 }
 
+export function toolError(content: unknown) {
+  if (!Array.isArray(content)) return string(content)
+  return string(content.map(part => string(object(part).text)).filter(Boolean).join("\n"))
+}
+
 export function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
