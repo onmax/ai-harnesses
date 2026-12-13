@@ -57,3 +57,28 @@ test("reads CLI quota without sending a prompt", async () => {
   expect(await agent("fixture").inspect()).toMatchObject({ status: "ready", auth: { status: "authenticated" }, usageLimits: { windows: [{ usedPercent: 35 }] } })
   expect((await frames()).some(frame => frame.type === "user")).toBe(false)
 })
+
+test("uses a fresh session before sending input when the saved transcript has gone", async () => {
+  const { agent, frames } = await fixture()
+  const session = await agent("fixture").open("missing")
+  onTestFinished(() => session.close())
+  expect(session.resumed).toBe(false)
+  expect(session.cursor).not.toBe("missing")
+  expect((await frames()).filter(frame => frame.args).map(frame => frame.args.at(-1))).toEqual(["missing", session.cursor])
+})
+
+test("holds the original result until Claude answers the queued correction", async () => {
+  const { agent } = await fixture()
+  const session = await agent("fixture").open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "initial" })
+  expect(await turn.steer("correction")).toBe("accepted")
+  const events = []
+  for await (const event of turn.events) events.push(event)
+  expect(events).toMatchObject([
+    { type: "text", phase: "commentary", text: "Initial" },
+    { type: "text", phase: "final", text: "Updated" },
+    { type: "usage", tokens: { inputTokens: 50, outputTokens: 8, cachedInputTokens: 10, cacheCreationTokens: 6 } },
+    { type: "terminal", outcome: "completed" },
+  ])
+})

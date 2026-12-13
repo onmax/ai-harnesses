@@ -6,6 +6,8 @@ import { createInterface } from "node:readline"
 import { claudeEvents } from "./claude-events.js"
 import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
+class MissingConversation extends Error {}
+
 function connect(options: InspectOptions, args: string[], cwd?: string) {
   const command = options.command ?? string(options.settings.binaryPath) ?? "claude"
   const process = launchProcess(options, command, [
@@ -29,6 +31,10 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
   lines.on("line", line => {
     try {
       const frame = object(JSON.parse(line))
+      if (!active && frame.type === "result" && frame.is_error !== false && Array.isArray(frame.errors)) {
+        const message = frame.errors.join("\n")
+        return fail(message.startsWith("No conversation found with session ID:") ? new MissingConversation(message) : new Error(message))
+      }
       if (frame.type !== "control_response") return active?.receive(frame)
       const result = object(frame.response)
       const request = requests.get(String(result.request_id))
@@ -71,7 +77,9 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
         id, events, respond,
         async steer(text: string) {
           if (turn.queue.done) return "unavailable" as const
-          send({ ...user, uuid: crypto.randomUUID(), priority: "next", message: { role: "user", content: [{ type: "text", text }] } })
+          const uuid = crypto.randomUUID()
+          send({ ...user, uuid, priority: "next", message: { role: "user", content: [{ type: "text", text }] } })
+          turn.steers.add(uuid)
           return "accepted" as const
         },
         async interrupt() {
@@ -120,18 +128,26 @@ export const nativeClaudeCode: Driver = {
   async open(options) {
     const { cwd, threadId, cursor } = options
     const model = options.model ?? "claude-sonnet-5-5"
-    const sessionId = string(cursor) ?? crypto.randomUUID()
-    const cli = connect(options, [
+    let sessionId = string(cursor) ?? crypto.randomUUID()
+    const launch = () => connect(options, [
       ...permissionArgs(options), "--model", model, ...options.skillRoots?.flatMap(path => ["--add-dir", path]) ?? [],
-      string(cursor) ? "--resume" : "--session-id", sessionId,
+      sessionId === cursor ? "--resume" : "--session-id", sessionId,
     ], cwd)
+    let cli = launch()
     const files = attachments()
     const close = async () => { await Promise.all([cli.close(), files.close()]) }
     options.onConnect({ close })
     try {
       const mcp = await options.mcp?.()
       const mcpServers = mcp && { [mcp.name ?? "tools"]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
-      const init = await cli.control({ subtype: "initialize", mcpServers })
+      const initialize = () => cli.control({ subtype: "initialize", mcpServers })
+      const init = await initialize().catch(async error => {
+        if (!(error instanceof MissingConversation) || sessionId !== cursor) throw error
+        await cli.close()
+        sessionId = crypto.randomUUID()
+        cli = launch()
+        return initialize()
+      })
       if (mcp && init.mcp_servers_applied === false) throw new Error("Claude rejected the MCP configuration")
       const actual = string(init.session_id) ?? sessionId
       return {

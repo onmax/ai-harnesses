@@ -17,7 +17,7 @@ function usage(result: Frame, hasSubagents: boolean) {
   return {
     inputTokens: input + (cachedInputTokens ?? 0) + (cacheCreationTokens ?? 0), outputTokens,
     cachedInputTokens, cacheCreationTokens, reasoningTokens: count(object(raw.output_tokens_details).thinking_tokens),
-    durationMs: count(result.duration_ms), usageStatus: "complete" as const, usageScope: "main_agent" as const, hasSubagents,
+    durationMs: count(result.duration_ms), usageStatus: "complete" as "complete" | "partial", usageScope: "main_agent" as const, hasSubagents,
   }
 }
 
@@ -26,6 +26,8 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean)
   const { emit } = queue
   const tools = new Map<string, Extract<HarnessEvent, { type: "tool-start" | "tool-end" }>>()
   let pending: { id: string, messageId: string, text: string } | undefined
+  const steers = new Set<string>()
+  const segments: ReturnType<typeof usage>[] = []
   let final = false
   let interrupted = false
   let hasSubagents = false
@@ -94,11 +96,19 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean)
       }
     }
     if (message.stop_reason === "tool_use") flush("commentary")
-    if (message.stop_reason === "end_turn") flush("final")
+
   }
 
   function receive(frame: Frame) {
     if (queue.done) return
+    const echoes = Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [frame.user_message_uuid]
+    for (const uuid of echoes) if (typeof uuid === "string") steers.delete(uuid)
+    if (frame.type === "command_lifecycle" && typeof frame.command_uuid === "string" && steers.has(frame.command_uuid)) {
+      if (frame.state === "started") steers.delete(frame.command_uuid)
+      if (["cancelled", "discarded", "refused"].includes(String(frame.state)) && !interrupted) {
+        queue.fail(new Error("Claude did not accept the correction"))
+      }
+    }
     if (frame.type === "control_request" && typeof frame.request_id === "string") {
       void control(frame.request_id, object(frame.request)).catch(queue.fail)
     }
@@ -119,15 +129,35 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean)
     }
     else if (frame.type === "result") {
       const failed = frame.is_error === true || frame.subtype !== "success"
-      flush(failed || interrupted ? "commentary" : "final")
+      const continuing = !failed && !interrupted && steers.size > 0 && echoes.some(uuid => typeof uuid === "string")
+      flush(failed || interrupted || continuing ? "commentary" : "final")
+      const tokens = usage(frame, hasSubagents)
+      if (continuing) {
+        segments.push(tokens)
+        return
+      }
       if (!failed && !final && !interrupted && string(frame.result)) {
         emit({ type: "text", id: queue.id, phase: "final", text: String(frame.result) })
       }
-      const tokens = usage(frame, hasSubagents)
+      if (tokens) {
+        for (const segment of segments) {
+          if (!segment) {
+            tokens.usageStatus = "partial"
+            continue
+          }
+          tokens.inputTokens += segment.inputTokens
+          tokens.outputTokens += segment.outputTokens
+          for (const key of ["cachedInputTokens", "cacheCreationTokens", "reasoningTokens", "durationMs"] as const) {
+            const previous = segment[key]
+            if (previous !== undefined && tokens[key] !== undefined) tokens[key] += previous
+            else tokens[key] = undefined
+          }
+        }
+      }
       if (tokens) emit({ type: "usage", scope: "turn", tokens, raw: frame.usage })
       const reason = failed ? string(frame.result) ?? (Array.isArray(frame.errors) ? frame.errors.join("\n") : string(frame.subtype)) : string(frame.stop_reason)
       emit({ type: "terminal", outcome: interrupted ? "aborted" : failed ? "failed" : "completed", reason, usage: tokens })
     }
   }
-  return { queue, receive, interrupt() { interrupted = true } }
+  return { queue, receive, steers, interrupt() { interrupted = true } }
 }
