@@ -1,8 +1,8 @@
-import { access, copyFile, chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { access, copyFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it } from "vitest"
-import { codex, nativeCodex } from "../src/index.ts"
+import { codex, getHarness, nativeCodex } from "../src/index.ts"
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -118,4 +118,55 @@ test("opens a standalone Codex session with read-only defaults and a reusable cu
   finally {
     await resumed.close()
   }
+})
+
+test("uses the same private Codex credentials and shared sessions to inspect and run", async () => {
+  const { options, frames } = await fixture()
+  const homePath = join(options.cwd, "shared")
+  const shadowHomePath = join(options.cwd, "account")
+  const driver = getHarness("codex")
+  for (const path of [homePath, shadowHomePath]) {
+    await mkdir(path)
+    await writeFile(join(path, "auth.json"), path)
+  }
+  await writeFile(join(homePath, "config.toml"), "config")
+  await symlink(join(homePath, "models_cache.json"), join(shadowHomePath, "models_cache.json"))
+  const launch = { ...options, settings: { homePath, shadowHomePath } }
+  expect(await driver.inspect(launch)).toMatchObject({ status: "ready" })
+  const session = await driver.open({ ...launch, cursor: "thread" })
+  expect(session.resumed).toBe(true)
+  expect(session.model).toBe("gpt-6-astra")
+  await session.close()
+  expect(await realpath(join(shadowHomePath, "sessions"))).toBe(join(homePath, "sessions"))
+  expect(await readFile(join(shadowHomePath, "config.toml"), "utf8")).toBe("config")
+  expect(await readFile(join(shadowHomePath, "auth.json"), "utf8")).toBe(shadowHomePath)
+  await writeFile(join(homePath, "models_cache.json"), "private")
+  await expect(access(join(shadowHomePath, "models_cache.json"))).rejects.toMatchObject({ code: "ENOENT" })
+  const source = join(shadowHomePath, ".tmp", "bundled-marketplaces", "openai-bundled")
+  const wire = await frames()
+  const launchArgs = ["app-server", "-c", "marketplaces.openai-bundled.source=" + JSON.stringify(source), ...options.args]
+  expect(wire.filter(frame => frame.args)).toMatchObject([
+    { home: shadowHomePath, args: launchArgs }, { home: shadowHomePath, args: launchArgs },
+  ])
+  expect(wire.find(frame => frame.method === "thread/resume").params.model).toBe("gpt-6-astra")
+})
+
+test("rejects account aliases, credential links and home conflicts without spawning Codex", async () => {
+  const { options } = await fixture()
+  const homePath = join(options.cwd, "shared")
+  const shadowHomePath = join(options.cwd, "shadow")
+  const open = (path: string) => getHarness("codex").open({ ...options, settings: { homePath, shadowHomePath: path } })
+  await mkdir(homePath)
+  await symlink(homePath, shadowHomePath)
+  await expect(open(homePath)).rejects.toThrow("different")
+  await expect(open(shadowHomePath)).rejects.toThrow("different")
+  await rm(shadowHomePath)
+  await mkdir(shadowHomePath)
+  await symlink(join(homePath, "auth.json"), join(shadowHomePath, "auth.json"))
+  await expect(open(shadowHomePath)).rejects.toThrow("private file")
+  await rm(join(shadowHomePath, "auth.json"))
+  await writeFile(join(shadowHomePath, "sessions"), "keep")
+  await expect(open(shadowHomePath)).rejects.toThrow("Conflicting")
+  expect(await readFile(join(shadowHomePath, "sessions"), "utf8")).toBe("keep")
+  await expect(access(options.environment.LOG)).rejects.toMatchObject({ code: "ENOENT" })
 })

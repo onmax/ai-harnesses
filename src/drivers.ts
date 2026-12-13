@@ -1,13 +1,14 @@
 /** Host-side lookup uses protocol identifiers rather than factory function names. */
 import { nativeAcp, nativeAntigravity, nativeFx, nativeGemini, nativeGrok, nativeKimi, nativeKiro } from "./acp.js"
 import { nativeClaudeCode } from "./claude.js"
+import { codexDriver } from "./codex.js"
 import { nativePi } from "./pi.js"
 import { nativeMuse } from "./muse.js"
 import type { Driver } from "./shared.js"
 
 const drivers: Record<string, Driver> = {
   "claude-code": nativeClaudeCode,
-  pi: nativePi, muse: nativeMuse,
+  codex: codexDriver, pi: nativePi, muse: nativeMuse,
   acp: nativeAcp, antigravity: nativeAntigravity, fx: nativeFx, gemini: nativeGemini,
   grok: nativeGrok, kimi: nativeKimi, kiro: nativeKiro,
 }

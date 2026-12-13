@@ -9,6 +9,8 @@ import { join } from "node:path"
 import { connectCodex, identifier, record, type CodexConnection, type CodexLaunch } from "./codex-rpc.js"
 import { codexTurn, textInput } from "./codex-turn.js"
 import type { Harness, Session } from "./index.js"
+import { codexLaunch } from "./codex-home.js"
+import { inspectError, string, type Driver } from "./shared.js"
 
 function quotaWindows(limits: unknown) {
   if (!limits) return []
@@ -156,4 +158,17 @@ export function codex(options: CodexOptions = {}) {
       runtimeMode: options.runtimeMode ?? "approval-required", onConnect: options.onConnect ?? (() => {}),
     }),
   }
+}
+
+export const codexDriver: Driver = {
+  async inspect(options) {
+    try { return await nativeCodex.inspect(await codexLaunch(options)) }
+    catch (error) { return inspectError(error, options.signal) }
+  },
+  async open(options) {
+    return nativeCodex.open({
+      ...options, ...await codexLaunch(options),
+      model: options.model ?? string(options.settings.model) ?? "gpt-6-astra",
+    })
+  },
 }
