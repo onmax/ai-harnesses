@@ -3,6 +3,7 @@
  * stay in the launch environment and the initialize request, off argv.
  */
 import { createInterface } from "node:readline"
+import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
 import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
@@ -67,9 +68,9 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
   }
   return {
     control, close: process.close,
-    start(sessionId: string, content: object[], unattended: boolean, localServer?: string) {
+    start(sessionId: string, content: object[], unattended: boolean, mcp?: HarnessMcpServer) {
       if (active && !active.queue.done) throw new Error("A Claude turn is already running")
-      const turn = active = claudeEvents(send, unattended, localServer)
+      const turn = active = claudeEvents(send, unattended, mcp)
       const { id, events, respond } = turn.queue
       const user = { type: "user", session_id: sessionId, parent_tool_use_id: null }
       send({ ...user, uuid: id, message: { role: "user", content } })
@@ -159,7 +160,7 @@ export const nativeClaudeCode: Driver = {
           return cli.start(actual, [
             ...images.map(({ data, mimeType }) => ({ type: "image", source: { type: "base64", media_type: mimeType, data } })),
             { type: "text", text },
-          ], options.approvalPolicy === "never", mcp && server)
+          ], options.approvalPolicy === "never", mcp)
         },
       }
     }

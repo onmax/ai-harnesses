@@ -18,6 +18,13 @@ export type { HarnessLaunch, HarnessInspection, HarnessOptions } from "./shared.
 
 export type SteeringResult = "accepted" | "unsupported" | "unavailable"
 
+export interface HarnessMcpServer {
+  name?: string
+  endpoint: string
+  authorizationHeader: string
+  preapprovedTools?: readonly string[]
+}
+
 export interface Harness<Launch, Inspection> {
   inspect(options: Launch & { signal?: AbortSignal }): Promise<Inspection>
   open(options: Launch & {
@@ -25,7 +32,7 @@ export interface Harness<Launch, Inspection> {
     threadId: string
     model?: string
     cursor?: unknown
-    mcp?: () => Promise<{ name?: string, endpoint: string, authorizationHeader: string } | undefined>
+    mcp?: () => Promise<HarnessMcpServer | undefined>
     skillRoots?: readonly string[]
     runtimeMode: "approval-required" | "auto-accept-edits" | "full-access"
     approvalPolicy?: "never"

@@ -5,14 +5,16 @@ import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test } from "vitest"
 import { claudeCode } from "../src/index.js"
 
-async function fixture(name?: string) {
+async function fixture(name?: string, preapprovedTools?: readonly string[], unattended = false) {
   const cwd = await mkdtemp(join(tmpdir(), "claude-fixture-"))
   onTestFinished(() => rm(cwd, { force: true, recursive: true }))
   const LOG = join(cwd, "log")
   const agent = (key: string) => claudeCode({
     command: process.execPath, cwd, args: [fileURLToPath(new URL("fixtures/claude.mjs", import.meta.url)), "--add-dir", cwd],
     environment: { LOG, ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: "https://gateway.invalid" },
-    mcp: async () => ({ name, endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
+    approvalPolicy: unattended ? "never" : undefined,
+    runtimeMode: unattended ? "auto-accept-edits" : "approval-required",
+    mcp: async () => ({ name, preapprovedTools, endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
   })
   return { agent, cwd, frames: async () => (await readFile(LOG, "utf8")).trim().split("\n").map(line => JSON.parse(line)) }
 }
@@ -104,5 +106,38 @@ test("keeps local MCP tools addressable and preserves other server namespaces an
     { type: "tool-start", name: "mcp__outside__lookup" },
     { type: "tool-end", name: "mcp__outside__lookup", output: { content: "ok" } },
     { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test.each([false, true])("applies host permission only to listed tools on the injected server (unattended=%s)", async unattended => {
+  const { agent, frames } = await fixture("catalog", ["lookup"], unattended)
+  const session = await agent("fixture").open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "check approvals" })
+  const approvals = []
+  for await (const event of turn.events) {
+    if (event.type !== "approval") continue
+    approvals.push(event.name)
+    await turn.respond(event.id, { approved: false })
+  }
+  expect(approvals).toEqual(unattended ? [] : ["delete", "mcp__other__lookup", "Bash"])
+  expect((await frames()).filter(frame => frame.type === "control_response").map(frame => frame.response.response)).toMatchObject([
+    { behavior: "allow", updatedInput: { query: "books" } }, { behavior: "deny" }, { behavior: "deny" }, { behavior: "deny" },
+  ])
+})
+
+test("keeps synthetic API errors out of assistant output and preserves genuine progress", async () => {
+  const { agent } = await fixture()
+  const session = await agent("fixture").open()
+  onTestFinished(() => session.close())
+  const events = []
+  for (const text of ["401", "429"]) {
+    const turn = await session.start({ text })
+    for await (const event of turn.events) events.push(event)
+  }
+  expect(events).toMatchObject([
+    { type: "terminal", outcome: "failed", reason: "HTTP 401 Invalid API key" },
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "failed", reason: "HTTP 429 Too many requests" },
   ])
 })

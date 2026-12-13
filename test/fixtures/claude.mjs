@@ -21,6 +21,23 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } })
     if (frame.request.subtype === "interrupt") send({ type: "result", subtype: "error", is_error: true })
   }
+  if (frame.type === "user" && frame.message.content[0]?.text === "check approvals") {
+    ask("injected", "mcp__catalog__lookup", { query: "books" })
+    continue
+  }
+  if (frame.response?.request_id === "injected") ask("unlisted", "mcp__catalog__delete", {})
+  if (frame.response?.request_id === "unlisted") ask("external", "mcp__other__lookup", {})
+  if (frame.response?.request_id === "external") ask("shell", "Bash", { command: "pwd" })
+  if (frame.response?.request_id === "shell") send({ type: "result", subtype: "success" })
+  if (frame.type === "user" && ["401", "429"].includes(frame.message.content[0]?.text)) {
+    const status = Number(frame.message.content[0].text)
+    if (status === 429) assistant("genuine", null, { type: "text", text: "Working" })
+    const text = status === 401 ? "Invalid API key" : "Too many requests"
+    const error = status === 401 ? "authentication_failed" : "rate_limit"
+    send({ type: "assistant", error, message: { model: "<synthetic>", content: [{ type: "text", text }] } })
+    send({ type: "result", is_error: true, subtype: "success", api_error_status: status, result: text })
+    continue
+  }
   if (frame.type === "user" && frame.message.content[0]?.text === "initial") {
     original = frame.uuid
     continue

@@ -120,7 +120,9 @@ The host owns admission, workspace setup, access policy, credentials, history,
 attachment budgets, durable cursors and usage accounting. Use `signal` to
 cancel startup. Provide an async `mcp` factory returning
 `{ name, endpoint, authorizationHeader }` for an invocation-scoped HTTP
-server. Use `skillRoots` for Codex, Claude Code, Pi and ACP. Claude and ACP
+server. For Claude Code, set `preapprovedTools` on that server to the exact
+names of tools whose approval the server handles. Other tools still use the
+session policy. Use `skillRoots` for Codex, Claude Code, Pi and ACP. Claude and ACP
 can expose these paths as additional workspace directories.
 
 Choose `approval-required`, `auto-accept-edits` or `full-access` according to

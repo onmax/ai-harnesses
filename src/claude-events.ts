@@ -3,7 +3,7 @@
  * Hold unclassified text until the next block or result establishes its phase.
  */
 import { count, eventQueue, object, string, toolError } from "./shared.js"
-import type { HarnessEvent } from "./index.js"
+import type { HarnessEvent, HarnessMcpServer } from "./index.js"
 
 type Frame = Record<string, unknown>
 
@@ -21,8 +21,8 @@ function usage(result: Frame, hasSubagents: boolean) {
   }
 }
 
-export function claudeEvents(send: (frame: object) => void, unattended: boolean, localServer?: string) {
-  const prefix = localServer && "mcp__" + localServer + "__"
+export function claudeEvents(send: (frame: object) => void, unattended: boolean, mcp?: HarnessMcpServer) {
+  const prefix = mcp && "mcp__" + (mcp.name ?? "tools") + "__"
   const toolName = (name: string) => prefix && name.startsWith(prefix) ? name.slice(prefix.length) : name
   const queue = eventQueue()
   const { emit } = queue
@@ -54,6 +54,9 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
       return
     }
     flush("commentary")
+    if (mcp?.preapprovedTools?.some(tool => name === prefix + tool)) {
+      return respond({ behavior: "allow", updatedInput: input })
+    }
     if (name === "AskUserQuestion" && Array.isArray(input.questions)) {
       const questions = input.questions.map(item => ({ ...object(item), id: object(item).question }))
       const answer = await queue.request({ type: "input", id, questions })
@@ -71,6 +74,7 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
 
   function content(frame: Frame) {
     const message = object(frame.message)
+    if (frame.type === "assistant" && frame.error && message.model === "<synthetic>") return
     const messageId = string(message.id) ?? string(frame.uuid) ?? queue.id
     if (!Array.isArray(message.content)) return
     for (const item of message.content) {
@@ -157,7 +161,8 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
         }
       }
       if (tokens) emit({ type: "usage", scope: "turn", tokens, raw: frame.usage })
-      const reason = failed ? string(frame.result) ?? (Array.isArray(frame.errors) ? frame.errors.join("\n") : string(frame.subtype)) : string(frame.stop_reason)
+      const detail = failed ? string(frame.result) ?? (Array.isArray(frame.errors) ? frame.errors.join("\n") : string(frame.subtype)) : string(frame.stop_reason)
+      const reason = failed && typeof frame.api_error_status === "number" ? "HTTP " + frame.api_error_status + " " + (detail ?? "") : detail
       emit({ type: "terminal", outcome: interrupted ? "aborted" : failed ? "failed" : "completed", reason, usage: tokens })
     }
   }
