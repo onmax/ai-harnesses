@@ -36,6 +36,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/new":
     case "session/resume":
     case "session/load":
+      if (params.sessionId && scenario.startsWith("gemini-")) {
+        const details = scenario === "gemini-missing" ? 'Invalid session identifier "' + params.sessionId + '".\n  Searched for sessions under this project' : "Could not read the session file"
+        send({ id, error: { code: -32603, message: "Internal error", data: { details } } })
+        break
+      }
       if (params.sessionId === "missing") {
         send({ id, error: { code: -32602, message: "Session not found" } })
         break

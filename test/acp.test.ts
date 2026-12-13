@@ -171,3 +171,17 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect((await edit("src/file")).outcome).toMatchObject({ optionId: "allow" })
   expect((await edit("../outside")).outcome).toMatchObject({ optionId: "deny" })
 })
+
+test("starts fresh only for Gemini's missing project session response", async () => {
+  const cursor = crypto.randomUUID()
+  const missing = await fixture("gemini-missing")
+  const session = await gemini(missing.options).open(cursor)
+  onTestFinished(() => session.close())
+  expect(session.resumed).toBe(false)
+  expect((await missing.frames()).map(frame => frame.method).filter(method => method?.startsWith("session/"))).toEqual([
+    "session/resume", "session/new", "session/set_config_option",
+  ])
+  const other = await fixture("gemini-read-error")
+  await expect(gemini(other.options).open(cursor)).rejects.toThrow("Internal error")
+  expect((await other.frames()).some(frame => frame.method === "session/new")).toBe(false)
+})

@@ -80,7 +80,10 @@ async function setup(profile: AcpProfile, options: OpenOptions, connection: Awai
         if (caps?.loadSession) return { sessionId, ...await agent.request("session/load", { ...params, sessionId }, timeout()) }
       }
       catch (error) {
-        if (!(error instanceof RequestError) || !/session (?:not found|does not exist)|unknown session|no such session/i.test(error.message)) throw error
+        if (!(error instanceof RequestError)) throw error
+        const missingProjectSession = profile === "gemini" && error.code === -32603
+          && string(object(error.data).details)?.startsWith('Invalid session identifier "' + sessionId + '".\n  Searched for sessions ')
+        if (!missingProjectSession && !/session (?:not found|does not exist)|unknown session|no such session/i.test(error.message)) throw error
       }
     }
     return agent.request("session/new", params, timeout())
