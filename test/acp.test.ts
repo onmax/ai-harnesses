@@ -118,7 +118,9 @@ test("starts fresh on missing cursors and cancels Grok prompts explicitly", asyn
   onTestFinished(() => session.close())
   expect(session.resumed).toBe(false)
   const turn = await session.start({ text: "hello" })
-  await turn.interrupt()
+  const stopping = turn.interrupt()
+  expect(await turn.steer("while stopping")).toBe("unavailable")
+  await stopping
   expect(await collect(turn)).toMatchObject([{ type: "terminal", outcome: "aborted" }])
   expect((await frames()).at(-1).params._meta.cancelTrigger).toBe("ctrl_c")
 })

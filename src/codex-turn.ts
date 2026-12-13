@@ -201,7 +201,9 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
         : { type: "answered", id: requestId, answers: response.answers })
     },
     async interrupt() {
-      if (active) await rpc.request("turn/interrupt", { threadId, turnId: id })
+      if (!active) return
+      active = false
+      await rpc.request("turn/interrupt", { threadId, turnId: id })
     },
   }
 }

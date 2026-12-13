@@ -76,14 +76,14 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
       return {
         id, events, respond,
         async steer(text: string) {
-          if (turn.queue.done) return "unavailable" as const
+          if (!turn.active) return "unavailable" as const
           const uuid = crypto.randomUUID()
           send({ ...user, uuid, priority: "next", message: { role: "user", content: [{ type: "text", text }] } })
           turn.steers.add(uuid)
           return "accepted" as const
         },
         async interrupt() {
-          if (turn.queue.done) return
+          if (!turn.active) return
           turn.interrupt()
           await control({ subtype: "interrupt", cancel_queued: true })
         },

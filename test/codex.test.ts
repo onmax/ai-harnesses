@@ -86,7 +86,9 @@ test("starts fresh on a missing rollout and can still interrupt after the caller
   expect(session.resumed).toBe(false)
   const turn = await session.start({ text: "Hello" })
   controller.abort()
-  await turn.interrupt()
+  const stopping = turn.interrupt()
+  expect(await turn.steer("while stopping")).toBe("unavailable")
+  await stopping
   let last
   for await (const event of turn.events) last = event
   expect(last).toMatchObject({ type: "terminal", outcome: "aborted" })

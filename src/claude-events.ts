@@ -161,5 +161,9 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
       emit({ type: "terminal", outcome: interrupted ? "aborted" : failed ? "failed" : "completed", reason, usage: tokens })
     }
   }
-  return { queue, receive, steers, interrupt() { interrupted = true } }
+  return {
+    queue, receive, steers,
+    get active() { return !interrupted && !queue.done },
+    interrupt() { interrupted = true },
+  }
 }

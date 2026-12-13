@@ -46,7 +46,9 @@ test("forwards the environment, gateway, MCP and images and steers a single Clau
   expect(next.resumed).toBe(true)
   expect((await frames())[6]).toMatchObject({ key: "second", args: expect.arrayContaining(["--resume", session.cursor]) })
   const pending = await next.start({ text: "hello" })
-  await pending.interrupt()
+  const stopping = pending.interrupt()
+  expect(await pending.steer("while stopping")).toBe("unavailable")
+  await stopping
   const events = []
   for await (const event of pending.events) events.push(event)
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "aborted" })

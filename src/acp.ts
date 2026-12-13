@@ -173,11 +173,11 @@ function driver(profile: AcpProfile): Driver {
               id, events, respond,
               async steer(text) {
                 if (!steer) return "unsupported"
-                if (turn.queue.done) return "unavailable"
+                if (!turn.active) return "unavailable"
                 return steerAcp((method, params) => agent.request(method, params, timeout()), sessionId, text)
               },
               async interrupt() {
-                if (turn.queue.done) return
+                if (!turn.active) return
                 turn.cancel()
                 await agent.notify("session/cancel", { sessionId, _meta: profile === "grok" ? { cancelTrigger: "ctrl_c" } : undefined })
               },

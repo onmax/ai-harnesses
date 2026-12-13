@@ -149,6 +149,7 @@ export function acpEvents(options: OpenOptions) {
 
   return {
     queue, update, finish, permission, elicitation,
+    get active() { return !cancelled && !queue.done },
     cancel() {
       cancelled = true
       for (const id of pending) queue.cancel(id)
