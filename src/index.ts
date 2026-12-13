@@ -9,6 +9,8 @@ export type { CodexLaunch } from "./codex-rpc.js"
 export { steerAcp } from "./acp-steering.js"
 export * from "./acp.js"
 export { getHarness } from "./drivers.js"
+export { pi, nativePi } from "./pi.js"
+export { muse, nativeMuse } from "./muse.js"
 export { claudeCode, nativeClaudeCode } from "./claude.js"
 export type { HarnessLaunch, HarnessInspection, HarnessOptions } from "./shared.js"
 
