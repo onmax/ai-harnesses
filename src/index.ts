@@ -71,8 +71,7 @@ export interface TokenUsage {
   toolUses?: number
 }
 
-export type HarnessEvent = { source?: unknown } & (
-  | { type: "diagnostic" }
+export type HarnessEvent =
   | { type: "text", id: string, messageId?: string, phase: "commentary" | "final", text: string }
   | { type: "reasoning", id: string, text: string }
   | { type: "tool-start" | "tool-end", id: string, name: string, title?: string, input: unknown, output?: unknown, error?: string, durationMs?: number }
@@ -90,4 +89,3 @@ export type HarnessEvent = { source?: unknown } & (
       reasoningTokens?: number
       hasSubagents: boolean
     } }
-)

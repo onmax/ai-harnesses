@@ -10,11 +10,10 @@
   "sideEffects": false,
   "files": ["dist", "NOTICE"],
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./compat": { "types": "./dist/compat.d.ts", "import": "./dist/compat.js" }
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "lint": "oxlint --deny-warnings src test",
     "test": "vitest run --maxWorkers=1",
@@ -23,8 +22,13 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0"
   },
+  "peerDependencies": {
+    "@cursor/sdk": "^1.5.0"
+  },
+  "peerDependenciesMeta": {
+    "@cursor/sdk": { "optional": true }
+  },
   "devDependencies": {
-    "@t3tools/provider-runtime": "https://pkg.pr.new/vite-hub/t3code/@t3tools/provider-runtime@1ee7ef6",
     "@types/node": "24.19.2",
     "oxlint": "1.94.0",
     "pkg-pr-new": "0.0.95",
