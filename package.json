@@ -20,6 +20,9 @@
     "test": "vitest run --maxWorkers=1",
     "prepack": "pnpm build"
   },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0"
+  },
   "devDependencies": {
     "@t3tools/provider-runtime": "https://pkg.pr.new/vite-hub/t3code/@t3tools/provider-runtime@1ee7ef6",
     "@types/node": "24.19.2",
