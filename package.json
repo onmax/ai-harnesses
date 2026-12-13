@@ -1,0 +1,31 @@
+{
+  "name": "ai-harnesses",
+  "version": "0.0.0",
+  "description": "Run coding agents through a common API for sessions, turns and events.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": "github:onmax/ai-harnesses",
+  "packageManager": "pnpm@12.21.0",
+  "engines": { "node": ">=24.15.0" },
+  "sideEffects": false,
+  "files": ["dist", "NOTICE"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./compat": { "types": "./dist/compat.d.ts", "import": "./dist/compat.js" }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "lint": "oxlint --deny-warnings src test",
+    "test": "vitest run --maxWorkers=1",
+    "prepack": "pnpm build"
+  },
+  "devDependencies": {
+    "@t3tools/provider-runtime": "https://pkg.pr.new/vite-hub/t3code/@t3tools/provider-runtime@1ee7ef6",
+    "@types/node": "24.19.2",
+    "oxlint": "1.94.0",
+    "pkg-pr-new": "0.0.95",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  }
+}
