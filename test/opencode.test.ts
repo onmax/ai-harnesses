@@ -6,7 +6,7 @@ import { collect } from "./fixtures/events.js"
 import { opencode } from "../src/opencode.js"
 
 async function fixture(v2: boolean) {
-  const calls: { path: string, method?: string, body: unknown, authorization?: string, directory: string | null }[] = []
+  const calls: { path: string, method?: string, body: unknown, connection?: string, port?: number, authorization?: string, directory: string | null }[] = []
   const prefix = v2 ? "/api" : ""
   const id = "ses_existing"
   const session = prefix + "/session/" + id
@@ -30,7 +30,10 @@ async function fixture(v2: boolean) {
     const path = url.pathname
     let body = ""
     for await (const chunk of req) body += chunk
-    calls.push({ path, method: req.method, body: body && JSON.parse(body), authorization: req.headers.authorization, directory: url.searchParams.get("directory") })
+    calls.push({
+      path, method: req.method, body: body && JSON.parse(body), authorization: req.headers.authorization,
+      directory: url.searchParams.get("directory"), connection: req.headers.connection, port: req.socket.remotePort,
+    })
     if (path === prefix + "/event") {
       stream = res
       res.writeHead(200, { "Content-Type": "text/event-stream" })
@@ -100,6 +103,20 @@ async function fixture(v2: boolean) {
   const options = { model: "local/mock", settings: { serverUrl, serverPassword: "fixture" }, environment: { OPENCODE_SERVER_PASSWORD: "local" }, mcp }
   return { calls, id, session, prompt, options, agent: opencode(options) }
 }
+
+test("isolates the HTML version probe from OpenCode 1 health checks on reopen", async () => {
+  const { agent, calls } = await fixture(false)
+  const session = await agent.open()
+  await session.close()
+  calls.length = 0
+  const resumed = await agent.open(session.cursor)
+  onTestFinished(() => resumed.close())
+  expect(resumed.resumed).toBe(true)
+  expect(calls[0]).toMatchObject({ path: "/api/info", connection: "close" })
+  expect(calls[1].path).toBe("/global/health")
+  expect(calls[1].port).not.toBe(calls[0].port)
+  expect(calls.slice(1).some(call => call.connection === "close")).toBe(false)
+})
 
 test.each([false, true])("handles events before prompt admission, steering, requests and usage (v2=%s)", async v2 => {
   const { calls, id, session, prompt, options, agent } = await fixture(v2)

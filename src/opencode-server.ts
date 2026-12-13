@@ -1,6 +1,7 @@
 /**
  * Own a private OpenCode process, or use the caller's server without sending
  * it local credentials. Detect the HTTP API before issuing any mutations.
+ * OpenCode 1 can reset the probe socket after returning HTML for /api/info.
  */
 import { createInterface } from "node:readline"
 import { launchProcess, object, string, type InspectOptions } from "./shared.js"
@@ -56,7 +57,10 @@ export async function server(options: InspectOptions, cwd?: string) {
       try {
         const response = await fetch(target, {
           method, redirect: "error", body: JSON.stringify(body),
-          headers: { ...headers, "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json" },
+          headers: {
+            ...headers, "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json",
+            ...path === "/api/info" ? { Connection: "close" } : {},
+          },
           signal: AbortSignal.any([cleanup ? lifetime.signal : signal, timeout.signal, ...stream ? [stream] : []]),
         })
         if (!response.ok) {
