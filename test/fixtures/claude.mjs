@@ -1,0 +1,33 @@
+import { appendFileSync } from "node:fs"
+import { createInterface } from "node:readline"
+
+const send = value => console.log(JSON.stringify(value))
+const log = value => appendFileSync(process.env.LOG, JSON.stringify(value) + "\n")
+log({ args: process.argv.slice(2), gateway: process.env.ANTHROPIC_BASE_URL, key: process.env.ANTHROPIC_API_KEY })
+const ask = (request_id, tool_name, input) => send({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name, input } })
+const assistant = (id, stop_reason, ...content) => send({ type: "assistant", message: { id, stop_reason, content } })
+for await (const line of createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line)
+  log(frame)
+  if (frame.type === "control_request") {
+    const response = frame.request.subtype === "get_usage"
+      ? { rate_limits: { five_hour: { utilization: 35, resets_at: "2030-01-01T00:00:00Z" } } }
+      : { models: [{ value: "sonnet" }], mcp_servers_applied: true }
+    send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } })
+    if (frame.request.subtype === "interrupt") send({ type: "result", subtype: "error", is_error: true })
+  }
+  if (frame.type === "user" && !frame.priority) {
+    send({ type: "stream_event", event: { delta: { type: "thinking_delta", thinking: "Maybe" } } })
+    assistant("a", null, { type: "text", text: "Checking" })
+    assistant("a", "tool_use", { type: "tool_use", id: "tool", name: "Bash", input: { command: "pwd" } })
+  }
+  if (frame.priority === "next") ask("req", "Bash", { command: "pwd" })
+  if (frame.response?.request_id === "req") {
+    send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tool", content: "ok" }] } })
+    ask("q", "AskUserQuestion", { questions: [{ question: "Where?" }] })
+  }
+  if (frame.response?.request_id === "q") {
+    assistant("b", "end_turn", { type: "text", text: "Done" })
+    send({ type: "result", subtype: "success", result: "Done", usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 2, cache_creation_input_tokens: 3 } })
+  }
+}

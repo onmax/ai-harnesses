@@ -1,0 +1,133 @@
+/**
+ * Claude may send separate text and tool blocks for one assistant message.
+ * Hold unclassified text until the next block or result establishes its phase.
+ */
+import { count, eventQueue, object, string } from "./shared.js"
+import type { HarnessEvent } from "./index.js"
+
+type Frame = Record<string, unknown>
+
+function usage(result: Frame, hasSubagents: boolean) {
+  const raw = object(result.usage)
+  const input = count(raw.input_tokens)
+  const outputTokens = count(raw.output_tokens)
+  const cachedInputTokens = count(raw.cache_read_input_tokens)
+  const cacheCreationTokens = count(raw.cache_creation_input_tokens)
+  if (input === undefined || outputTokens === undefined) return
+  return {
+    inputTokens: input + (cachedInputTokens ?? 0) + (cacheCreationTokens ?? 0), outputTokens,
+    cachedInputTokens, cacheCreationTokens, reasoningTokens: count(object(raw.output_tokens_details).thinking_tokens),
+    durationMs: count(result.duration_ms), usageStatus: "complete" as const, usageScope: "main_agent" as const, hasSubagents,
+  }
+}
+
+export function claudeEvents(send: (frame: object) => void, unattended: boolean) {
+  const queue = eventQueue()
+  const { emit } = queue
+  const tools = new Map<string, Extract<HarnessEvent, { type: "tool-start" | "tool-end" }>>()
+  let pending: { id: string, messageId: string, text: string } | undefined
+  let final = false
+  let interrupted = false
+  let hasSubagents = false
+  let streamedThinking = false
+  function flush(phase: "commentary" | "final") {
+    if (!pending) return
+    emit({ ...pending, type: "text", phase })
+    final = phase === "final"
+    pending = undefined
+  }
+
+  async function control(id: string, request: Frame) {
+    const name = string(request.tool_name) ?? "Tool"
+    const input = object(request.input)
+    const respond = (response: object) => send({ type: "control_response", response: { subtype: "success", request_id: id, response } })
+    if (request.subtype === "elicitation") {
+      const answer = await queue.request({ type: "input", id, questions: [{ id, question: request.message, schema: request.requestedSchema }] })
+      return respond(answer && "answers" in answer ? { action: "accept", content: answer.answers } : { action: "cancel" })
+    }
+    if (request.subtype !== "can_use_tool") {
+      send({ type: "control_response", response: { subtype: "error", request_id: id, error: "Unsupported Claude control request" } })
+      return
+    }
+    flush("commentary")
+    if (name === "AskUserQuestion" && Array.isArray(input.questions)) {
+      const questions = input.questions.map(item => ({ ...object(item), id: object(item).question }))
+      const answer = await queue.request({ type: "input", id, questions })
+      if (answer && "answers" in answer) {
+        const answers = Object.fromEntries(Object.entries(answer.answers).map(([key, value]) => [key, Array.isArray(value) ? value.join(", ") : String(value)]))
+        return respond({ behavior: "allow", updatedInput: { ...input, answers } })
+      }
+    }
+    else if (!unattended) {
+      const answer = await queue.request({ type: "approval", id, name, input, reason: string(request.decision_reason) })
+      if (answer && "approved" in answer && answer.approved) return respond({ behavior: "allow", updatedInput: input })
+    }
+    respond({ behavior: "deny", message: "Permission was not granted." })
+  }
+
+  function content(frame: Frame) {
+    const message = object(frame.message)
+    const messageId = string(message.id) ?? string(frame.uuid) ?? queue.id
+    if (!Array.isArray(message.content)) return
+    for (const item of message.content) {
+      const block = object(item)
+      if (block.type === "text" && frame.type === "assistant" && !frame.parent_tool_use_id && typeof block.text === "string") {
+        if (pending && pending.messageId !== messageId) flush("commentary")
+        pending = { id: messageId, messageId, text: (pending?.text ?? "") + block.text }
+      }
+      if (block.type === "thinking" && !streamedThinking && typeof block.thinking === "string") {
+        emit({ type: "reasoning", id: messageId, text: block.thinking })
+      }
+      if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+        flush("commentary")
+        const tool = { type: "tool-start" as const, id: block.id, name: block.name, input: block.input }
+        hasSubagents ||= block.name === "Task" || block.name === "Agent"
+        tools.set(block.id, tool)
+        emit(tool)
+        if (block.name === "TodoWrite" || block.name === "ExitPlanMode") emit({ type: "plan", id: block.id, kind: block.name, value: block.input })
+      }
+      if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
+        const tool = tools.get(block.tool_use_id)
+        if (!tool) continue
+        emit({ ...tool, type: "tool-end", output: block.content, error: block.is_error ? string(block.content) ?? "Tool failed" : undefined })
+        tools.delete(block.tool_use_id)
+      }
+    }
+    if (message.stop_reason === "tool_use") flush("commentary")
+    if (message.stop_reason === "end_turn") flush("final")
+  }
+
+  function receive(frame: Frame) {
+    if (queue.done) return
+    if (frame.type === "control_request" && typeof frame.request_id === "string") {
+      void control(frame.request_id, object(frame.request)).catch(queue.fail)
+    }
+    else if (frame.type === "control_cancel_request" && typeof frame.request_id === "string") queue.cancel(frame.request_id)
+    else if (frame.type === "stream_event") {
+      const event = object(frame.event)
+      const delta = object(event.delta)
+      if (event.type === "message_start") streamedThinking = false
+      if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+        streamedThinking = true
+        emit({ type: "reasoning", id: queue.id, text: delta.thinking })
+      }
+      if (delta.stop_reason === "tool_use") flush("commentary")
+    }
+    else if (frame.type === "assistant" || frame.type === "user") content(frame)
+    else if (frame.type === "system" && typeof frame.subtype === "string" && frame.subtype.startsWith("task_")) {
+      emit({ type: "task", id: string(frame.task_id), kind: frame.subtype, value: frame })
+    }
+    else if (frame.type === "result") {
+      const failed = frame.is_error === true || frame.subtype !== "success"
+      flush(failed || interrupted ? "commentary" : "final")
+      if (!failed && !final && !interrupted && string(frame.result)) {
+        emit({ type: "text", id: queue.id, phase: "final", text: String(frame.result) })
+      }
+      const tokens = usage(frame, hasSubagents)
+      if (tokens) emit({ type: "usage", scope: "turn", tokens, raw: frame.usage })
+      const reason = failed ? string(frame.result) ?? (Array.isArray(frame.errors) ? frame.errors.join("\n") : string(frame.subtype)) : string(frame.stop_reason)
+      emit({ type: "terminal", outcome: interrupted ? "aborted" : failed ? "failed" : "completed", reason, usage: tokens })
+    }
+  }
+  return { queue, receive, interrupt() { interrupted = true } }
+}

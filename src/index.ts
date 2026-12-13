@@ -7,6 +7,8 @@
 export { codex, nativeCodex, type CodexOptions } from "./codex.js"
 export type { CodexLaunch } from "./codex-rpc.js"
 export { steerAcp } from "./acp-steering.js"
+export { claudeCode, nativeClaudeCode } from "./claude.js"
+export type { HarnessLaunch, HarnessInspection, HarnessOptions } from "./shared.js"
 
 export type SteeringResult = "accepted" | "unsupported" | "unavailable"
 

@@ -1,0 +1,156 @@
+/**
+ * Claude Code's native streaming CLI protocol. Credentials and MCP headers
+ * stay in the launch environment and the initialize request, off argv.
+ */
+import { createInterface } from "node:readline"
+import { claudeEvents } from "./claude-events.js"
+import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
+
+function connect(options: InspectOptions, args: string[], cwd?: string) {
+  const command = options.command ?? string(options.settings.binaryPath) ?? "claude"
+  const process = launchProcess(options, command, [
+    ...options.args ?? [], "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
+    "--permission-prompt-tool", "stdio", "--include-partial-messages", "--await-initialize", ...args,
+  ], cwd)
+  const { child } = process
+  const requests = new Map<string, PromiseWithResolvers<Record<string, unknown>>>()
+  let active: ReturnType<typeof claudeEvents> | undefined
+  let failure: Error | undefined
+  function fail(error: Error) {
+    if (failure) return
+    failure = error
+    for (const pending of requests.values()) pending.reject(error)
+    active?.queue.fail(error)
+  }
+  void process.spawned.catch(fail)
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  lines.on("error", fail)
+  lines.on("close", () => fail(new Error("Claude Code disconnected")))
+  lines.on("line", line => {
+    try {
+      const frame = object(JSON.parse(line))
+      if (frame.type !== "control_response") return active?.receive(frame)
+      const result = object(frame.response)
+      const request = requests.get(String(result.request_id))
+      if (result.subtype === "error") request?.reject(new Error(String(result.error)))
+      else request?.resolve(object(result.response))
+    }
+    catch (error) {
+      fail(error instanceof Error ? error : new Error("Invalid Claude frame"))
+    }
+  })
+  function send(frame: object) {
+    options.signal?.throwIfAborted()
+    if (failure) throw failure
+    child.stdin.write(JSON.stringify(frame) + "\n")
+  }
+  async function control(request: object) {
+    await process.spawned
+    const id = crypto.randomUUID()
+    const result = Promise.withResolvers<Record<string, unknown>>()
+    requests.set(id, result)
+    const timer = setTimeout(() => result.reject(new Error("Claude request timed out")), 30_000)
+    try {
+      send({ type: "control_request", request_id: id, request })
+      return await result.promise
+    }
+    finally {
+      clearTimeout(timer)
+      requests.delete(id)
+    }
+  }
+  return {
+    control, close: process.close,
+    start(sessionId: string, content: object[], unattended: boolean) {
+      if (active && !active.queue.done) throw new Error("A Claude turn is already running")
+      const turn = active = claudeEvents(send, unattended)
+      const { id, events, respond } = turn.queue
+      const user = { type: "user", session_id: sessionId, parent_tool_use_id: null }
+      send({ ...user, uuid: id, message: { role: "user", content } })
+      return {
+        id, events, respond,
+        async steer(text: string) {
+          if (turn.queue.done) return "unavailable" as const
+          send({ ...user, uuid: crypto.randomUUID(), priority: "next", message: { role: "user", content: [{ type: "text", text }] } })
+          return "accepted" as const
+        },
+        async interrupt() {
+          if (turn.queue.done) return
+          turn.interrupt()
+          await control({ subtype: "interrupt", cancel_queued: true })
+        },
+      }
+    },
+  }
+}
+
+function permissionArgs(options: OpenOptions) {
+  const mode = options.runtimeMode === "full-access" ? "bypassPermissions"
+    : options.runtimeMode === "auto-accept-edits" ? "acceptEdits"
+      : options.approvalPolicy === "never" ? "dontAsk" : "default"
+  return ["--permission-mode", mode, ...mode === "bypassPermissions" ? ["--allow-dangerously-skip-permissions"] : []]
+}
+
+export const nativeClaudeCode: Driver = {
+  async inspect(options) {
+    const cli = connect(options, ["--no-session-persistence"])
+    try {
+      const init = await cli.control({ subtype: "initialize" })
+      const usage = await cli.control({ subtype: "get_usage", skip_behaviors: true }).catch(() => undefined)
+      options.signal?.throwIfAborted()
+      const checkedAt = new Date().toISOString()
+      const windows = Object.entries(object(usage?.rate_limits)).flatMap(([id, value]) => {
+        const limit = object(value)
+        if (typeof limit.utilization !== "number") return []
+        const kind = id === "five_hour" ? "session" as const : id.startsWith("seven_day") ? "weekly" as const : "other" as const
+        return [{ id, kind, label: id.replaceAll("_", " "), usedPercent: limit.utilization, resetsAt: string(limit.resets_at) }]
+      })
+      const credentials = options.environment.ANTHROPIC_API_KEY || options.environment.ANTHROPIC_AUTH_TOKEN || options.environment.CLAUDE_CODE_OAUTH_TOKEN
+      const authenticated = credentials || usage?.subscription_type || Object.keys(object(init.account)).length
+      return {
+        enabled: true, installed: true, status: "ready", checkedAt,
+        auth: { status: authenticated ? "authenticated" : "unknown" },
+        usageLimits: { checkedAt, windows, unavailable: windows.length ? undefined : { reason: usage ? "unsupported" : "probeFailed" } },
+        models: Array.isArray(init.models) ? init.models.map(model => ({ slug: object(model).value })) : undefined,
+      }
+    }
+    catch (error) { return inspectError(error, options.signal) }
+    finally { await cli.close() }
+  },
+  async open(options) {
+    const { cwd, threadId, cursor } = options
+    const model = options.model ?? "claude-sonnet-5-5"
+    const sessionId = string(cursor) ?? crypto.randomUUID()
+    const cli = connect(options, [
+      ...permissionArgs(options), "--model", model, ...options.skillRoots?.flatMap(path => ["--add-dir", path]) ?? [],
+      string(cursor) ? "--resume" : "--session-id", sessionId,
+    ], cwd)
+    const files = attachments()
+    const close = async () => { await Promise.all([cli.close(), files.close()]) }
+    options.onConnect({ close })
+    try {
+      const mcp = await options.mcp?.()
+      const mcpServers = mcp && { [mcp.name ?? "tools"]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
+      const init = await cli.control({ subtype: "initialize", mcpServers })
+      if (mcp && init.mcp_servers_applied === false) throw new Error("Claude rejected the MCP configuration")
+      const actual = string(init.session_id) ?? sessionId
+      return {
+        id: threadId, cwd, cursor: actual, resumed: cursor === actual, model, close,
+        capabilities: { steer: true }, attachmentsDirectory: await files.path,
+        async start({ text, attachments }) {
+          const images = await files.images(attachments)
+          return cli.start(actual, [
+            ...images.map(({ data, mimeType }) => ({ type: "image", source: { type: "base64", media_type: mimeType, data } })),
+            { type: "text", text },
+          ], options.approvalPolicy === "never")
+        },
+      }
+    }
+    catch (error) {
+      await close()
+      throw error
+    }
+  },
+}
+
+export const claudeCode = configure(nativeClaudeCode)
