@@ -194,3 +194,12 @@ test.each([
   ])
   expect(events.at(-1)?.title).toBeUndefined()
 })
+
+test("uses Codex-specific windows and includes exhausted monthly credit limits", async () => {
+  const { options } = await fixture("monthly")
+  expect((await nativeCodex.inspect(options)).usageLimits.windows).toMatchObject([
+    { kind: "monthly", usedPercent: 25 },
+    { id: "individual", kind: "monthly", usedPercent: 100, resetsAt: new Date(1900000000000).toISOString() },
+  ])
+  expect((await nativeCodex.inspect((await fixture("other")).options)).usageLimits.windows).toEqual([])
+})

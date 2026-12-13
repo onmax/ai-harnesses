@@ -10,24 +10,8 @@ import { connectCodex, identifier, record, type CodexConnection, type CodexLaunc
 import { codexTurn, textInput } from "./codex-turn.js"
 import type { Harness, Session } from "./index.js"
 import { codexLaunch } from "./codex-home.js"
+import { codexWindows } from "./usage-limits.js"
 import { inspectError, string, type Driver } from "./shared.js"
-
-function quotaWindows(limits: unknown) {
-  if (!limits) return []
-  const quota = record(limits)
-  return ["primary", "secondary"].flatMap((id) => {
-    if (!quota[id]) return []
-    const window = record(quota[id])
-    if (typeof window.usedPercent !== "number") return []
-    const minutes = typeof window.windowDurationMins === "number" ? window.windowDurationMins : undefined
-    const kind = minutes === 10080 ? "weekly" as const : minutes === 300 ? "session" as const : "other" as const
-    return [{
-      id, kind, label: kind === "weekly" ? "Weekly" : kind === "session" ? "5 hours" : id,
-      usedPercent: window.usedPercent, windowDurationMins: minutes,
-      resetsAt: typeof window.resetsAt === "number" ? new Date(window.resetsAt * 1000).toISOString() : undefined,
-    }]
-  })
-}
 
 async function catalog(rpc: CodexConnection) {
   const models = []
@@ -52,7 +36,7 @@ async function inspect(options: CodexLaunch) {
     const { account, requiresOpenaiAuth } = await rpc.request("account/read", { refreshToken: false })
     const status = account || requiresOpenaiAuth === false ? "authenticated" : "unauthenticated"
     const limits = await rpc.request("account/rateLimits/read", {}).catch(() => undefined)
-    const windows = quotaWindows(limits?.rateLimits)
+    const windows = codexWindows(limits)
     const unavailable = windows.length ? undefined : { reason: limits ? "unsupported" as const : "probeFailed" as const }
     const models = await catalog(rpc).catch(() => undefined)
     options.signal?.throwIfAborted()

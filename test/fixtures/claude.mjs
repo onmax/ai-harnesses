@@ -15,9 +15,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ type: "result", subtype: "error_during_execution", errors: ["No conversation found with session ID: missing"] })
       break
     }
+    const scoped = process.env.ANTHROPIC_API_KEY === "scoped"
+    const model = scoped ? { value: "sonnet", resolvedModel: "claude-sonnet-5-5" } : { value: "sonnet" }
+    const limits = scoped ? {
+      model_scoped: [{ display_name: "Sonnet", utilization: 100, resets_at: "2030-01-01T00:00:00Z" }],
+      spend: { enabled: true, used: { currency: "USD", exponent: 2, amount_minor: 125 }, limit: { currency: "USD", exponent: 2, amount_minor: 500 } },
+      extra_usage: { is_enabled: true, utilization: 99 },
+    } : process.env.ANTHROPIC_API_KEY === "extra" ? {
+      extra_usage: { is_enabled: true, used_credits: 75, monthly_limit: 100, utilization: 1 },
+    } : {}
     const response = frame.request.subtype === "get_usage"
-      ? { rate_limits: { five_hour: { utilization: 35, resets_at: "2030-01-01T00:00:00Z" } } }
-      : { models: [{ value: "sonnet" }], mcp_servers_applied: true }
+      ? { rate_limits: { ...limits, five_hour: { utilization: 35, resets_at: "2030-01-01T00:00:00Z" } } }
+      : { models: [model], mcp_servers_applied: true }
     send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } })
     if (frame.request.subtype === "interrupt") send({ type: "result", subtype: "error", is_error: true })
   }

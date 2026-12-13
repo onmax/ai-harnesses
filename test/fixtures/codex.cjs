@@ -23,6 +23,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "account/read":
       return reply({ account: { type: "chatgpt" } })
     case "account/rateLimits/read":
+      if (process.env.SCENARIO === "other") return reply({ rateLimits: { limitId: "other", primary: { usedPercent: 100 } } })
+      if (process.env.SCENARIO === "monthly") return reply({
+        rateLimits: { limitId: "other", primary: { usedPercent: 3 } },
+        rateLimitsByLimitId: { codex: { planType: "go", primary: { usedPercent: 25 }, individualLimit: { remainingPercent: 0, resetsAt: 1900000000 } } },
+      })
       return reply({ rateLimits: { primary: { usedPercent: 35, windowDurationMins: 300, resetsAt: 1900000000 }, secondary: { usedPercent: 100, windowDurationMins: 10080 } } })
     case "model/list":
       return reply(params.cursor ? { data: [{ id: "other" }] } : { data: [{ id: "model", model: "fixture" }], nextCursor: "next" })

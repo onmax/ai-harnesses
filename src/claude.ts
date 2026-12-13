@@ -3,6 +3,7 @@
  * stay in the launch environment and the initialize request, off argv.
  */
 import { createInterface } from "node:readline"
+import { claudeWindows } from "./usage-limits.js"
 import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
 import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
@@ -100,6 +101,19 @@ function permissionArgs(options: OpenOptions) {
   return ["--permission-mode", mode, ...mode === "bypassPermissions" ? ["--allow-dangerously-skip-permissions"] : []]
 }
 
+function modelCatalog(value: unknown) {
+  if (!Array.isArray(value) || !value.length) return
+  const models = []
+  for (const entry of value) {
+    const model = object(entry)
+    const alias = string(model.value)
+    const slug = string(model.resolvedModel) ?? (alias?.startsWith("claude-") ? alias : undefined)
+    if (!slug) return
+    models.push({ slug, aliases: alias && alias !== slug ? [alias] : [] })
+  }
+  return models
+}
+
 export const nativeClaudeCode: Driver = {
   async inspect(options) {
     const cli = connect(options, ["--no-session-persistence"])
@@ -108,19 +122,14 @@ export const nativeClaudeCode: Driver = {
       const usage = await cli.control({ subtype: "get_usage", skip_behaviors: true }).catch(() => undefined)
       options.signal?.throwIfAborted()
       const checkedAt = new Date().toISOString()
-      const windows = Object.entries(object(usage?.rate_limits)).flatMap(([id, value]) => {
-        const limit = object(value)
-        if (typeof limit.utilization !== "number") return []
-        const kind = id === "five_hour" ? "session" as const : id.startsWith("seven_day") ? "weekly" as const : "other" as const
-        return [{ id, kind, label: id.replaceAll("_", " "), usedPercent: limit.utilization, resetsAt: string(limit.resets_at) }]
-      })
+      const windows = claudeWindows(usage)
       const credentials = options.environment.ANTHROPIC_API_KEY || options.environment.ANTHROPIC_AUTH_TOKEN || options.environment.CLAUDE_CODE_OAUTH_TOKEN
       const authenticated = credentials || usage?.subscription_type || Object.keys(object(init.account)).length
       return {
         enabled: true, installed: true, status: "ready", checkedAt,
         auth: { status: authenticated ? "authenticated" : "unknown" },
         usageLimits: { checkedAt, windows, unavailable: windows.length ? undefined : { reason: usage ? "unsupported" : "probeFailed" } },
-        models: Array.isArray(init.models) ? init.models.map(model => ({ slug: object(model).value })) : undefined,
+        models: modelCatalog(init.models),
       }
     }
     catch (error) { return inspectError(error, options.signal) }
