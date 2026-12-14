@@ -116,7 +116,8 @@ export const nativeCodex = {
           const { turn } = await rpc.request("turn/start", {
             threadId, input, model, ...approvals, sandboxPolicy: options.sandboxPolicy ?? policy.sandboxPolicy,
           })
-          return codexTurn(rpc, threadId, identifier(record(turn).id), mcp && server)
+          const fullAccess = options.runtimeMode === "full-access" && options.approvalPolicy === undefined && options.sandboxPolicy === undefined
+          return codexTurn(rpc, threadId, identifier(record(turn).id), mcp && server, fullAccess)
         },
       }
     }

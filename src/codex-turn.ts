@@ -43,6 +43,20 @@ const approvals = new Map([
 ])
 const userInput = "item/tool/requestUserInput"
 
+function formApproval(params: Message["params"]) {
+  if (params.mode !== "form") return
+  const schema = object(params.requestedSchema)
+  if (schema.type !== "object" || !Array.isArray(schema.required) || schema.required.length !== 1 || schema.required[0] !== "confirm") return
+  const confirm = object(object(schema.properties).confirm)
+  if (confirm.type === "string" && Array.isArray(confirm.enum) && confirm.enum.includes("allow_once")) return { confirm: "allow_once" }
+}
+
+/** Full access approves plain commands and external MCP confirm forms. Network and extra permissions stay interactive. */
+function autoApprove(method: string, params: Message["params"], localServer?: string) {
+  if (method === "item/commandExecution/requestApproval") return typeof params.command === "string" && !!params.command.trim() && params.networkApprovalContext == null && params.additionalPermissions == null
+  return method === "mcpServer/elicitation/request" && typeof params.serverName === "string" && !!params.serverName && params.serverName !== localServer && formApproval(params) !== undefined
+}
+
 function reply({ method, params }: Message, response: Parameters<Turn["respond"]>[1]) {
   if ("answers" in response) {
     if (method !== userInput) throw new Error("Expected a Codex approval decision")
@@ -50,7 +64,11 @@ function reply({ method, params }: Message, response: Parameters<Turn["respond"]
   }
   if (method === userInput) throw new Error("Expected Codex user input")
   if (method === "item/permissions/requestApproval") return { permissions: response.approved ? params.permissions : {}, scope: "turn" }
-  if (method === "mcpServer/elicitation/request") return { action: response.approved ? "accept" : "decline", content: null, _meta: null }
+  if (method === "mcpServer/elicitation/request") {
+    const content = response.approved ? formApproval(params) : undefined
+    const accepted = response.approved && (params.mode === "url" || content !== undefined)
+    return { action: accepted ? "accept" : "decline", content: content ?? null, _meta: null }
+  }
   return { decision: response.approved ? "accept" : "decline" }
 }
 
@@ -78,7 +96,7 @@ function tool(item: Message["params"], completed: boolean, localServer?: string)
   }
 }
 
-export function codexTurn(rpc: CodexConnection, threadId: string, id: string, localServer?: string): Turn {
+export function codexTurn(rpc: CodexConnection, threadId: string, id: string, localServer?: string, fullAccess = false): Turn {
   const requests = new Map<string, Message>()
   const resolutions = new Map<string, HarnessEvent>()
   const phases = new Map<string, "commentary" | "final">()
@@ -95,6 +113,10 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
         const name = approvals.get(method)
         if (!matches || (!name && method !== userInput)) {
           rpc.send({ id: frame.id, error: { code: -32601, message: "Unsupported Codex request" } })
+          continue
+        }
+        if (fullAccess && autoApprove(method, params, localServer)) {
+          rpc.send({ id: frame.id, result: reply(frame, { approved: true }) })
           continue
         }
         const requestId = String(frame.id)
@@ -194,10 +216,11 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
     async respond(requestId, response) {
       const request = requests.get(requestId)
       if (!active || !request) throw new Error("No matching Codex request")
-      rpc.send({ id: request.id, result: reply(request, response) })
+      const result = reply(request, response)
+      rpc.send({ id: request.id, result })
       requests.delete(requestId)
       resolutions.set(requestId, "approved" in response
-        ? { type: "decision", id: requestId, approved: response.approved }
+        ? { type: "decision", id: requestId, approved: response.approved && !("action" in result && result.action === "decline") }
         : { type: "answered", id: requestId, answers: response.answers })
     },
     async interrupt() {

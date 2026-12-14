@@ -203,3 +203,34 @@ test("uses Codex-specific windows and includes exhausted monthly credit limits",
   ])
   expect((await nativeCodex.inspect((await fixture("other")).options)).usageLimits.windows).toEqual([])
 })
+
+test("full access approves plain commands and external MCP confirm forms but keeps the rest interactive", async () => {
+  const { options, frames } = await fixture("approvals")
+  const session = await nativeCodex.open({ ...options, runtimeMode: "full-access", mcp: async () => ({ endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }) })
+  const turn = await session.start({ text: "Go" })
+  const asked = []
+  for await (const event of turn.events) {
+    if (event.type !== "approval") continue
+    asked.push(event.id)
+    await turn.respond(event.id, { approved: true })
+  }
+  expect(asked).toEqual(["network", "extra", "local"])
+  const wire = await frames()
+  const answer = (id: string) => wire.find(frame => frame.id === id && !frame.method)?.result
+  expect(answer("command")).toEqual({ decision: "accept" })
+  expect(answer("external")).toEqual({ action: "accept", content: { confirm: "allow_once" }, _meta: null })
+  expect(answer("local")).toEqual({ action: "accept", content: { confirm: "allow_once" }, _meta: null })
+})
+
+test("approval-required keeps every command and MCP form interactive", async () => {
+  const { options } = await fixture("approvals")
+  const session = await nativeCodex.open(options)
+  const turn = await session.start({ text: "Go" })
+  const asked = []
+  for await (const event of turn.events) {
+    if (event.type !== "approval") continue
+    asked.push(event.id)
+    await turn.respond(event.id, { approved: false })
+  }
+  expect(asked).toEqual(["command", "network", "extra", "external", "local"])
+})

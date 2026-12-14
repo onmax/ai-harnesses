@@ -55,6 +55,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         event("item/completed", { item: { ...call, id: "local", server: "app", status: "failed", result: null, error: { message: "Invalid" } } })
         return complete("completed")
       }
+      if (process.env.SCENARIO === "approvals") {
+        const form = serverName => ({ serverName, mode: "form", requestedSchema: { type: "object", required: ["confirm"], properties: { confirm: { type: "string", enum: ["allow_once", "deny"] } } } })
+        event("item/commandExecution/requestApproval", { command: "pwd" }, "command")
+        event("item/commandExecution/requestApproval", { command: "curl x", networkApprovalContext: { host: "x" } }, "network")
+        event("item/commandExecution/requestApproval", { command: "ls", additionalPermissions: { fileSystem: {} } }, "extra")
+        event("mcpServer/elicitation/request", form("catalog"), "external")
+        event("mcpServer/elicitation/request", form("tools"), "local")
+        return
+      }
       event("item/commandExecution/requestApproval", { command: "pwd" }, 7)
       return
     }
@@ -64,6 +73,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       reply({})
       return complete("interrupted")
     case undefined: {
+      if (process.env.SCENARIO === "approvals") {
+        return id === "local" ? complete("completed") : undefined
+      }
       event("serverRequest/resolved", { requestId: id })
       if (id === 7) return event("item/tool/requestUserInput", { questions: [{ id: "scope" }] }, "q")
       const item = { id: "tool", type: "mcpToolCall", tool: "lookup", arguments: { scope: "workspace" } }
