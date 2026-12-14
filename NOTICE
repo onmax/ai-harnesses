@@ -1,0 +1,5 @@
+ai-harnesses
+
+Adapted from ViteHub (https://github.com/vite-hub/vitehub), Apache-2.0.
+The session contract, Codex client and event translation have been modified
+for use outside ViteHub.
