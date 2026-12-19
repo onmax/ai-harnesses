@@ -26,7 +26,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } : {}
     const response = frame.request.subtype === "get_usage"
       ? { rate_limits: { ...limits, five_hour: { utilization: 35, resets_at: "2030-01-01T00:00:00Z" } } }
-      : { models: [model], mcp_servers_applied: true }
+      : { models: [model], ...(process.env.ANTHROPIC_API_KEY === "legacy" ? {} : { mcp_servers_applied: true }) }
     send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } })
     if (frame.request.subtype === "interrupt") send({ type: "result", subtype: "error", is_error: true })
   }
