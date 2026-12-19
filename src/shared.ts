@@ -29,6 +29,7 @@ export interface HarnessInspection {
       id: string
       kind: "session" | "weekly" | "monthly" | "other"
       label: string
+      model?: string
       usedPercent: number
       resetsAt?: string
       windowDurationMins?: number
