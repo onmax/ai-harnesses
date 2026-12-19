@@ -62,21 +62,24 @@ export function claudeWindows(usage: Record<string, unknown> | undefined) {
   const windows: Window[] = []
   if (usage?.rate_limits_available === false) return windows
   const limits = object(usage?.rate_limits)
-  function add(id: string, label: string, entry: Record<string, unknown>) {
+  function add(id: string, label: string, entry: Record<string, unknown>, model?: string) {
     const usedPercent = percent(entry.utilization)
     if (usedPercent === undefined) return
     const session = id === "five_hour"
     windows.push({
-      id, label, kind: session ? "session" : "weekly", usedPercent,
+      id, label, kind: session ? "session" : "weekly", ...(model && { model }), usedPercent,
       windowDurationMins: session ? 300 : week, resetsAt: reset(entry.resets_at),
     })
   }
   add("five_hour", "Session", object(limits.five_hour))
   add("seven_day", "Weekly", object(limits.seven_day))
   if (Array.isArray(limits.model_scoped)) for (const entry of limits.model_scoped) {
-    const model = object(entry)
-    const name = string(model.display_name)
-    if (name) add("seven_day_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "_"), "Weekly · " + name, model)
+    const scoped = object(entry)
+    const name = string(scoped.display_name)
+    if (name) {
+      const model = name.toLowerCase().replace(/[^a-z0-9]+/g, "_")
+      add("seven_day_" + model, "Weekly · " + name, scoped, model)
+    }
   }
   const usedPercent = monthlySpend(limits)
   if (usedPercent !== undefined) windows.push({ id: "monthly_spend", label: "Monthly spend", kind: "monthly", usedPercent })
