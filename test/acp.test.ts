@@ -133,10 +133,19 @@ test("reports a disconnected agent once without replaying the input", async () =
   expect((await frames()).filter(frame => frame.method === "session/prompt")).toHaveLength(1)
 })
 
-test.each(["\n", "\r", "\r\n"])("runs the stdio bridge with SSE line ending %j", async eol => {
+test.each([
+  { eol: "\n", malformed: false },
+  { eol: "\r", malformed: false },
+  { eol: "\r\n", malformed: false },
+  { eol: "\n", malformed: true },
+])("runs the stdio bridge with SSE %j", async ({ eol, malformed }) => {
   const server = createServer((request, response) => {
     if (request.headers.authorization !== "Bearer fixture") return response.writeHead(401).end()
     response.writeHead(200, { "content-type": "text/event-stream" })
+    if (malformed) {
+      response.write("data: bad-json\n\n")
+      return
+    }
     response.write([": keep-alive", "", "event: message", ""].join(eol))
     response.end(['data: {"jsonrpc":"2.0",', 'data: "id":1,"result":{"tools":[]}}', "", ""].join(eol))
   })
@@ -154,9 +163,12 @@ test.each(["\n", "\r", "\r\n"])("runs the stdio bridge with SSE line ending %j",
   const env = Object.fromEntries(bridge.env.map(({ name, value }: { name: string, value: string }) => [name, value]))
   const output = await new Promise<string>((resolve, reject) => {
     const child = execFile(process.execPath, bridge.args, { env }, (error, stdout) => error ? reject(error) : resolve(stdout))
+    onTestFinished(() => { child.kill() })
     child.stdin!.end('{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n')
   })
-  expect(JSON.parse(output)).toMatchObject({ id: 1, result: { tools: [] } })
+  expect(JSON.parse(output)).toMatchObject(malformed
+    ? { id: 1, error: { code: -32603 } }
+    : { id: 1, result: { tools: [] } })
 })
 
 test("allows unattended edits only when every path stays in the workspace", async () => {
