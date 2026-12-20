@@ -133,11 +133,12 @@ test("reports a disconnected agent once without replaying the input", async () =
   expect((await frames()).filter(frame => frame.method === "session/prompt")).toHaveLength(1)
 })
 
-test("runs the stdio bridge when the agent does not offer HTTP MCP", async () => {
+test.each(["\n", "\r", "\r\n"])("runs the stdio bridge with SSE line ending %j", async eol => {
   const server = createServer((request, response) => {
     if (request.headers.authorization !== "Bearer fixture") return response.writeHead(401).end()
     response.writeHead(200, { "content-type": "text/event-stream" })
-    response.end('event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}\n\n')
+    response.write([": keep-alive", "", "event: message", ""].join(eol))
+    response.end(['data: {"jsonrpc":"2.0",', 'data: "id":1,"result":{"tools":[]}}', "", ""].join(eol))
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")

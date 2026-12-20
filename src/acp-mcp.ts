@@ -7,6 +7,7 @@ import type { OpenOptions } from "./shared.js"
 
 const bridge = String.raw`
 import { createInterface } from "node:readline"
+import { Readable } from "node:stream"
 const headers = {
   "content-type": "application/json",
   accept: "application/json, text/event-stream",
@@ -25,15 +26,18 @@ async function forward(line) {
       console.log(JSON.stringify(message))
     }
     if (!response.headers.get("content-type")?.includes("text/event-stream")) return deliver(await response.json())
-    let pending = ""
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-      const blocks = (pending + chunk).split(/\r?\n\r?\n/)
-      pending = blocks.pop()
-      for (const block of blocks) {
-        const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n")
-        if (data) deliver(JSON.parse(data))
+    const input = Readable.from(response.body.pipeThrough(new TextDecoderStream()))
+    const data = []
+    try {
+      for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+        if (line.startsWith("data:")) data.push(line.slice(5))
+        if (line === "" && data.length) {
+          const payload = data.join("\n")
+          data.length = 0
+          if (payload) deliver(JSON.parse(payload))
+        }
       }
-    }
+    } finally { input.destroy() }
   } catch (error) {
     if (request.id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error.message } }))
   }

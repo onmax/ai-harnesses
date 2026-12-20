@@ -42,6 +42,10 @@ async function fixture(v2: boolean) {
     if (path === prompt) {
       if (!stream) return res.writeHead(409).end()
       if (body.includes("fail")) return res.writeHead(500).end()
+      if (body.includes("mixed lines")) {
+        stream.write('data: {"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
+        stream.end()
+      }
       if (body.includes("hello")) {
         send(v2 ? "session.execution.succeeded" : "session.idle", { sessionID: "ses_other" })
         if (v2) {
@@ -103,6 +107,14 @@ async function fixture(v2: boolean) {
   const options = { model: "local/mock", settings: { serverUrl, serverPassword: "fixture" }, environment: { OPENCODE_SERVER_PASSWORD: "local" }, mcp }
   return { calls, id, session, prompt, options, agent: opencode(options) }
 }
+
+test("receives an OpenCode event with carriage returns and multiple data lines", async () => {
+  const { agent } = await fixture(false)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "mixed lines" })
+  expect(await collect(turn.events)).toMatchObject([{ type: "terminal", outcome: "completed" }])
+})
 
 test("isolates the HTML version probe from OpenCode 1 health checks on reopen", async () => {
   const { agent, calls } = await fixture(false)

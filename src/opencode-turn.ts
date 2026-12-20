@@ -2,6 +2,8 @@
  * Subscribe before admitting input. OpenCode 1 emits both part snapshots
  * and deltas. OpenCode 2 emits step and execution events on a global stream.
  */
+import { createInterface } from "node:readline"
+import { Readable } from "node:stream"
 import { count, eventQueue, object, string } from "./shared.js"
 import type { Server } from "./opencode-server.js"
 import type { Turn } from "./index.js"
@@ -10,17 +12,19 @@ type Frame = Record<string, unknown>
 type Image = { mimeType: string, name?: string, uri: string }
 
 async function* frames(stream: Awaited<ReturnType<Server["subscribe"]>>) {
-  const decoder = new TextDecoder()
-  let buffer = ""
-  for await (const chunk of stream) {
-    buffer += decoder.decode(chunk, { stream: true })
-    const messages = buffer.split(/\r?\n\r?\n/)
-    buffer = messages.pop()!
-    for (const message of messages) {
-      const data = message.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n")
-      if (data) yield object(JSON.parse(data))
+  const input = Readable.from(stream.pipeThrough(new TextDecoderStream()))
+  const data: string[] = []
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      if (line.startsWith("data:")) data.push(line.slice(5))
+      if (line === "" && data.length) {
+        const payload = data.join("\n")
+        data.length = 0
+        if (payload) yield object(JSON.parse(payload))
+      }
     }
   }
+  finally { input.destroy() }
   throw new Error("OpenCode event stream disconnected")
 }
 
