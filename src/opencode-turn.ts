@@ -47,6 +47,10 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       blocks.delete(id)
     }
   }
+  function fail(error: unknown) {
+    queue.fail(error)
+    cancel.abort()
+  }
   function finish(outcome: "completed" | "aborted" | "failed", error?: unknown) {
     flush(outcome === "completed" ? "final" : "commentary")
     const reason = string(object(object(error).data).message) ?? string(object(error).message) ?? string(object(error).name)
@@ -122,7 +126,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     const form = object(data.form)
     if ((data.sessionID ?? part.sessionID ?? info.sessionID ?? form.sessionID) !== session) return
     if (type === "permission.asked" || type === "question.asked" || type === "form.created") {
-      void ask(type, type === "form.created" ? form : data).catch(queue.fail)
+      void ask(type, type === "form.created" ? form : data).catch(fail)
     }
     else if (type === "permission.replied" || type === "question.replied" || type === "question.rejected" || type === "form.cancelled" || type === "form.replied") {
       queue.cancel(String(data.requestID ?? data.id))
@@ -193,8 +197,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       await prompt(text, images)
     }
     catch (error) {
-      queue.fail(error)
-      cancel.abort()
+      fail(error)
       throw error
     }
   }
