@@ -1,0 +1,153 @@
+/**
+ * Cursor is an optional in-process SDK. Keep its entry points out of the
+ * static module graph and share one SQLite store per active workspace.
+ */
+import { createRequire } from "node:module"
+import { cursorTurn, type CursorRun, type SendOptions } from "./cursor-turn.js"
+import { attachments, configure, inspectError, object, string, type Driver, type OpenOptions } from "./shared.js"
+
+interface Store { dispose(): Promise<void> }
+interface Agent {
+  agentId: string
+  close(): void
+  send(message: { text: string, images: { data: string, mimeType: string }[] }, options: SendOptions & Pick<ReturnType<typeof agentOptions>, "model" | "mode" | "mcpServers">): Promise<CursorRun>
+}
+interface Sdk {
+  Agent: {
+    create(options: ReturnType<typeof agentOptions>): Promise<Agent>
+    resume(id: string, options: ReturnType<typeof agentOptions>): Promise<Agent>
+  }
+  Cursor: {
+    me(options: { apiKey: string }): Promise<unknown>
+    models: { list(options: { apiKey: string }): Promise<{ id: string, aliases?: string[] }[]> }
+  }
+}
+
+function sdk() {
+  const load = createRequire(import.meta.url)
+  const { Agent, Cursor }: Sdk = load("@cursor/sdk")
+  const { SqliteLocalAgentStore }: { SqliteLocalAgentStore: { open(options: { workspaceRef: string }): Promise<Store> } } = load("@cursor/sdk/sqlite")
+  return { Agent, Cursor, SqliteLocalAgentStore }
+}
+
+const stores = new Map<string, { store: Promise<Store>, users: number }>()
+async function acquire(workspaceRef: string, sqlite: ReturnType<typeof sdk>["SqliteLocalAgentStore"]) {
+  const entry = stores.get(workspaceRef) ?? { store: sqlite.open({ workspaceRef }), users: 0 }
+  stores.set(workspaceRef, entry)
+  entry.users++
+  try {
+    const store = await entry.store
+    return {
+      store,
+      async release() {
+        if (--entry.users > 0) return
+        stores.delete(workspaceRef)
+        await store.dispose()
+      },
+    }
+  }
+  catch (error) {
+    if (stores.get(workspaceRef) === entry) stores.delete(workspaceRef)
+    throw error
+  }
+}
+
+function agentOptions(options: OpenOptions, store: Store, apiKey: string, mcp: Awaited<ReturnType<NonNullable<OpenOptions["mcp"]>>>) {
+  const { cwd, runtimeMode, sandboxPolicy } = options
+  const model = options.model ?? string(options.settings.model) ?? "auto"
+  const autoReview = runtimeMode === "approval-required" && options.approvalPolicy !== "never"
+  const enabled = sandboxPolicy ? object(sandboxPolicy).type !== "dangerFullAccess" : runtimeMode !== "full-access" && !(process.platform === "win32" && autoReview)
+  const project = runtimeMode === "full-access" && !enabled
+  return {
+    apiKey, mode: "agent" as const, model: { id: model === "auto" ? "default" : model },
+    local: {
+      cwd, store, autoReview, sandboxOptions: { enabled }, enableAgentRetries: true,
+      settingSources: (["project", "user", "team", "mdm", "plugins"] as const).filter(source => project || source !== "project"),
+    },
+    mcpServers: mcp && { [mcp.name ?? "tools"]: { type: "http" as const, url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } },
+  }
+}
+
+export const nativeCursor: Driver = {
+  async inspect(options) {
+    const apiKey = options.environment.CURSOR_API_KEY
+    const snapshot = { enabled: true, installed: true, checkedAt: new Date().toISOString() }
+    try {
+      options.signal?.throwIfAborted()
+      const { Cursor } = sdk()
+      if (!apiKey) return { ...snapshot, status: "error", auth: { status: "unauthenticated" }, message: "Set CURSOR_API_KEY" }
+      await Cursor.me({ apiKey })
+      const models = await Cursor.models.list({ apiKey })
+      options.signal?.throwIfAborted()
+      return { ...snapshot, status: "ready", auth: { status: "authenticated" }, models: models.map(({ id, aliases }) => ({ slug: id, aliases })) }
+    }
+    catch (error) {
+      const result = inspectError(error, options.signal)
+      if (object(error).code === "MODULE_NOT_FOUND") return { ...result, installed: false, message: "Install @cursor/sdk" }
+      if (error instanceof Error && error.name === "AuthenticationError") return { ...result, auth: { status: "unauthenticated" } }
+      return result
+    }
+  },
+  async open(options) {
+    const { cwd, cursor, threadId, signal } = options
+    signal?.throwIfAborted()
+    const apiKey = options.environment.CURSOR_API_KEY
+    if (!apiKey) throw new Error("Set CURSOR_API_KEY")
+    const { Agent, SqliteLocalAgentStore } = sdk()
+    const lease = await acquire(cwd, SqliteLocalAgentStore)
+    const files = attachments()
+    let agent: Agent | undefined
+    let active: ReturnType<typeof cursorTurn> | undefined
+    let closing: Promise<void> | undefined
+    function onAbort() {
+      void close().catch(() => {
+        // The caller awaits the same cleanup through close().
+      })
+    }
+    function close() {
+      signal?.removeEventListener("abort", onAbort)
+      return closing ??= (async () => {
+        try { await active?.interrupt() }
+        finally {
+          try { agent?.close() }
+          finally { await Promise.all([files.close(), lease.release()]) }
+        }
+      })()
+    }
+    try {
+      const mcp = await options.mcp?.()
+      const config = agentOptions(options, lease.store, apiKey, mcp)
+      signal?.throwIfAborted()
+      if (typeof cursor === "string" && cursor) {
+        try { agent = await Agent.resume(cursor, config) }
+        catch (error) {
+          if (!(error instanceof Error && error.name === "AgentNotFoundError")) throw error
+        }
+      }
+      agent ??= await Agent.create(config)
+      const current = agent
+      signal?.throwIfAborted()
+      options.onConnect({ close })
+      signal?.addEventListener("abort", onAbort, { once: true })
+      return {
+        id: threadId, cwd, cursor: current.agentId, resumed: current.agentId === cursor,
+        model: options.model ?? string(options.settings.model), close, capabilities: { steer: true }, attachmentsDirectory: await files.path,
+        async start({ text, attachments }) {
+          const images = await files.images(attachments)
+          signal?.throwIfAborted()
+          if (closing || active && !active.done) throw new Error("Cursor session is closed or busy")
+          active = cursorTurn(callbacks => current.send({ text, images }, {
+            ...callbacks, model: config.model, mode: config.mode, mcpServers: config.mcpServers,
+          }), options.approvalPolicy === "never", mcp && (mcp.name ?? "tools"))
+          return active
+        },
+      }
+    }
+    catch (error) {
+      await close()
+      throw error
+    }
+  },
+}
+
+export const cursor = configure(nativeCursor)

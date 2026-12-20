@@ -1,0 +1,38 @@
+{
+  "name": "ai-harnesses",
+  "version": "0.0.0",
+  "description": "Run coding agents through a common API for sessions, turns and events.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": "github:onmax/ai-harnesses",
+  "packageManager": "pnpm@12.21.0",
+  "engines": { "node": ">=24.15.0" },
+  "sideEffects": false,
+  "files": ["dist", "NOTICE"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "lint": "oxlint --deny-warnings src test",
+    "test": "vitest run --maxWorkers=1",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0"
+  },
+  "peerDependencies": {
+    "@cursor/sdk": "^1.5.0"
+  },
+  "peerDependenciesMeta": {
+    "@cursor/sdk": { "optional": true }
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "oxlint": "1.94.0",
+    "pkg-pr-new": "0.0.95",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  }
+}
