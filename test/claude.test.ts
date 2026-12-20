@@ -153,10 +153,12 @@ test("reports weekly model quotas, monthly spend and resolved Claude model IDs",
     models: [{ slug: "claude-sonnet-5-5", aliases: ["sonnet"] }],
     usageLimits: { windows: [
       { kind: "session", usedPercent: 35 },
-      { id: "seven_day_sonnet", kind: "weekly", usedPercent: 100, resetsAt: "2030-01-01T00:00:00.000Z" },
+      { id: "seven_day_sonnet", model: "sonnet", kind: "weekly", usedPercent: 100, resetsAt: "2030-01-01T00:00:00.000Z" },
       { id: "monthly_spend", kind: "monthly", usedPercent: 25 },
     ] },
   })
+  const [session] = (await agent("scoped").inspect()).usageLimits!.windows
+  expect(session).not.toHaveProperty("model")
   const extra = await agent("extra").inspect()
   expect(extra.models).toBeUndefined()
   expect(extra.usageLimits?.windows.at(-1)).toMatchObject({ id: "monthly_spend", kind: "monthly", usedPercent: 75 })
