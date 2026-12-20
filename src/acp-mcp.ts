@@ -26,7 +26,7 @@ async function forward(line) {
       console.log(JSON.stringify(message))
     }
     if (!response.headers.get("content-type")?.includes("text/event-stream")) return deliver(await response.json())
-    const input = Readable.from(response.body.pipeThrough(new TextDecoderStream()))
+    const input = Readable.fromWeb(response.body.pipeThrough(new TextDecoderStream()))
     const data = []
     try {
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
