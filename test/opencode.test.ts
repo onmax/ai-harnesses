@@ -43,7 +43,8 @@ async function fixture(v2: boolean) {
       if (!stream) return res.writeHead(409).end()
       if (body.includes("fail")) return res.writeHead(500).end()
       if (body.includes("mixed lines")) {
-        stream.write('data: {"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
+        stream.write("id: 1\rdata: \r\r")
+        stream.write('data:{"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
         stream.end()
       }
       if (body.includes("hello")) {
@@ -108,7 +109,7 @@ async function fixture(v2: boolean) {
   return { calls, id, session, prompt, options, agent: opencode(options) }
 }
 
-test("receives an OpenCode event with carriage returns and multiple data lines", async () => {
+test("receives a multiline OpenCode event after an empty event with carriage returns", async () => {
   const { agent } = await fixture(false)
   const session = await agent.open()
   onTestFinished(() => session.close())

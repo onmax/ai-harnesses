@@ -16,7 +16,7 @@ async function* frames(stream: Awaited<ReturnType<Server["subscribe"]>>) {
   const data: string[] = []
   try {
     for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-      if (line.startsWith("data:")) data.push(line.slice(5))
+      if (line.startsWith("data:")) data.push(line.slice(line[5] === " " ? 6 : 5))
       if (line === "" && data.length) {
         const payload = data.join("\n")
         data.length = 0
