@@ -42,6 +42,7 @@ async function fixture(v2: boolean) {
     if (path === prompt) {
       if (!stream) return res.writeHead(409).end()
       if (body.includes("fail")) return res.writeHead(500).end()
+      if (body.includes("denied reply")) send("permission.asked", { sessionID: id, id: "denied", [v2 ? "action" : "permission"]: "shell" })
       if (body.includes("mixed lines")) {
         stream.write("id: 1\rdata: \r\r")
         stream.write('data:{"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
@@ -61,6 +62,7 @@ async function fixture(v2: boolean) {
         send("permission.asked", { sessionID: id, id: "per_1", [v2 ? "action" : "permission"]: "shell" })
       }
     }
+    if (path.endsWith("/permission/denied/reply")) return res.writeHead(500).end()
     if (path.endsWith("permission/per_1/reply")) {
       if (v2) {
         send("session.tool.success", { sessionID: id, id: "tool", content: [{ type: "text", text: "ok" }] })
@@ -106,8 +108,22 @@ async function fixture(v2: boolean) {
   const serverUrl = "http://127.0.0.1:" + address.port
   const mcp = vi.fn(async () => ({ name: "bridge", endpoint: "http://localhost/tools", authorizationHeader: "Bearer fixture" }))
   const options = { model: "local/mock", settings: { serverUrl, serverPassword: "fixture" }, environment: { OPENCODE_SERVER_PASSWORD: "local" }, mcp }
-  return { calls, id, session, prompt, options, agent: opencode(options) }
+  return { calls, id, session, prompt, options, agent: opencode(options), streamClosed: () => stream.destroyed }
 }
+
+test.each([false, true])("closes the event stream when a permission reply fails (v2=%s)", async v2 => {
+  const { agent, streamClosed } = await fixture(v2)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "denied reply" })
+  const events = []
+  for await (const event of turn.events) {
+    events.push(event)
+    if (event.type === "approval") await turn.respond(event.id, { approved: false })
+  }
+  expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "failed", reason: "OpenCode returned HTTP 500" })
+  await expect.poll(streamClosed).toBe(true)
+})
 
 test("receives a multiline OpenCode event after an empty event with carriage returns", async () => {
   const { agent } = await fixture(false)
