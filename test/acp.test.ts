@@ -146,8 +146,8 @@ test.each([
       response.write("data: bad-json\n\n")
       return
     }
-    response.write([": keep-alive", "", "event: message", ""].join(eol))
-    response.end(['data: {"jsonrpc":"2.0",', 'data: "id":1,"result":{"tools":[]}}', "", ""].join(eol))
+    response.write([": keep-alive", "", "id: 1", "data: ", "", "event: message", ""].join(eol))
+    response.end(['data:{"jsonrpc":"2.0",', 'data: "id":1,"result":{"tools":[]}}', "", ""].join(eol))
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
