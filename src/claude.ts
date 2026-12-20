@@ -159,7 +159,9 @@ export const nativeClaudeCode: Driver = {
         cli = launch()
         return initialize()
       })
-      if (mcp && init.mcp_servers_applied === false) throw new Error("Claude rejected the MCP configuration")
+      if (mcp && init.mcp_servers_applied !== true) {
+        throw new Error("Claude Code did not apply the MCP servers, so its tools would be missing. Update Claude Code to 2.1.326 or newer (@anthropic-ai/claude-agent-sdk 0.3.326 or newer).")
+      }
       const actual = string(init.session_id) ?? sessionId
       return {
         id: threadId, cwd, cursor: actual, resumed: cursor === actual, model, close,

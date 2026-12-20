@@ -56,6 +56,11 @@ test("forwards the environment, gateway, MCP and images and steers a single Clau
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "aborted" })
 })
 
+test("fails when Claude Code does not report applying the MCP servers", async () => {
+  const { agent } = await fixture()
+  await expect(agent("legacy").open()).rejects.toThrow("Update Claude Code to 2.1.326 or newer")
+})
+
 test("reads CLI quota without sending a prompt", async () => {
   const { agent, frames } = await fixture()
   expect(await agent("fixture").inspect()).toMatchObject({ status: "ready", auth: { status: "authenticated" }, usageLimits: { windows: [{ usedPercent: 35 }] } })
