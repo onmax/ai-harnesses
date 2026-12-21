@@ -3,19 +3,25 @@
  * and request correlation. Configure and authenticate before sending a prompt.
  */
 import { Readable, Writable } from "node:stream"
-import { client, ndJsonStream, RequestError, type ClientContext, type InitializeResponse, type NewSessionResponse, type PromptRequest, type PromptResponse } from "@agentclientprotocol/sdk/unstable"
+import type { ClientContext, InitializeResponse, NewSessionResponse, PromptRequest, PromptResponse } from "@agentclientprotocol/sdk/unstable"
 import { acpEvents } from "./acp-events.js"
 import { acpLaunch, unrestricted, type AcpProfile } from "./acp-launch.js"
 import { mcpServers } from "./acp-mcp.js"
 import { steerAcp } from "./acp-steering.js"
 import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
+let acpSdk: Promise<typeof import("@agentclientprotocol/sdk/unstable")> | undefined
+const loadAcpSdk = () => (acpSdk ??= import("@agentclientprotocol/sdk/unstable"))
+
 function timeout() {
   return { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true }
 }
 
 async function connect(profile: AcpProfile, options: InspectOptions, open?: OpenOptions) {
-  const launch = await acpLaunch(profile, options, open && unrestricted(open))
+  const [{ client, ndJsonStream, RequestError }, launch] = await Promise.all([
+    loadAcpSdk(),
+    acpLaunch(profile, options, open && unrestricted(open)),
+  ])
   const process = launchProcess({ ...options, environment: launch.environment }, launch.command, launch.args, open?.cwd)
   let current: ReturnType<typeof acpEvents> | undefined
   let sessionId: string | undefined
@@ -48,7 +54,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
     }, timeout())
     if (init.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version")
     return {
-      agent, init, close, auth: launch.auth,
+      agent, init, close, auth: launch.auth, RequestError,
       begin(options: OpenOptions, id: string) {
         if (connection.signal.aborted) throw new Error("ACP agent disconnected")
         if (current && !current.queue.done) throw new Error("An ACP turn is already running")
@@ -65,7 +71,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
 }
 
 async function setup(profile: AcpProfile, options: OpenOptions, connection: Awaited<ReturnType<typeof connect>>) {
-  const { agent, init, auth } = connection
+  const { agent, init, auth, RequestError } = connection
   const caps = init.agentCapabilities
   const params = {
     cwd: options.cwd, mcpServers: await mcpServers(options, caps?.mcpCapabilities?.http === true),
@@ -126,8 +132,10 @@ async function select(agent: ClientContext, setup: NewSessionResponse, profile: 
 async function inspect(agent: ClientContext, init: InitializeResponse) {
   const caps = init.agentCapabilities
   const checkedAt = new Date().toISOString()
-  const auth = caps?.auth?.status && await agent.request("auth/status", {}, timeout())
-  const quota = caps?.quota && await agent.request("quota/status", {}, timeout()).catch(() => undefined)
+  const [auth, quota] = await Promise.all([
+    caps?.auth?.status ? agent.request("auth/status", {}, timeout()) : undefined,
+    caps?.quota ? agent.request("quota/status", {}, timeout()).catch(() => undefined) : undefined,
+  ])
   const windows = quota?.pools.flatMap(pool => pool.meters.flatMap(meter => {
     if (meter.usedPercent == null) return []
     const kind = meter.window === "PT5H" ? "session" as const : meter.window === "P7D" ? "weekly" as const : "other" as const
