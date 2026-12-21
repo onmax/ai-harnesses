@@ -38,7 +38,7 @@ export function piTurn(rpc: StdioRpc, text: string, images: object[], unattended
   const queue = eventQueue()
   const { id, emit, events, respond } = queue
   const tools = new Map<string, unknown>()
-  const streamed = new Map<number, string>()
+  const streamed = new Map<number, number>()
   let sequence = 0
   let interrupted = false
   let hasSubagents = false
@@ -48,10 +48,10 @@ export function piTurn(rpc: StdioRpc, text: string, images: object[], unattended
 
   function content(index: number, thinking: boolean, value: unknown, snapshot = false) {
     if (typeof value !== "string") return
-    const previous = streamed.get(index) ?? ""
-    const text = snapshot ? value.slice(previous.length) : value
+    const previous = streamed.get(index) ?? 0
+    const text = snapshot ? value.slice(previous) : value
     if (!text) return
-    streamed.set(index, previous + text)
+    streamed.set(index, previous + text.length)
     const messageId = `${id}:${sequence}`
     const key = `${messageId}:${index}`
     if (thinking) emit({ type: "reasoning", id: key, text })
