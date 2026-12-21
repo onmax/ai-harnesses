@@ -153,3 +153,31 @@ test("cancels a run that arrives after the caller aborts during send", async () 
   expect(close).toHaveBeenCalledOnce()
   expect(store.dispose).toHaveBeenCalledOnce()
 })
+
+test("waits for an in-flight workspace store dispose before reopening the same workspace", async () => {
+  const { harness, open, store } = fixture()
+  const disposeStarted = Promise.withResolvers<void>()
+  const disposed = Promise.withResolvers<void>()
+  store.dispose.mockImplementationOnce(() => {
+    disposeStarted.resolve()
+    return disposed.promise
+  })
+  const first = await harness.open()
+  const closing = first.close()
+  await disposeStarted.promise
+
+  const secondPromise = harness.open()
+  const thirdPromise = harness.open()
+  await Promise.resolve()
+  await Promise.resolve()
+  try {
+    expect(open).toHaveBeenCalledTimes(1)
+  }
+  finally {
+    disposed.resolve()
+    const [second, third] = await Promise.all([secondPromise, thirdPromise])
+    await closing
+    await Promise.all([second.close(), third.close()])
+  }
+  expect(open).toHaveBeenCalledTimes(2)
+})

@@ -31,23 +31,38 @@ function sdk() {
 }
 
 const stores = new Map<string, { store: Promise<Store>, users: number }>()
+const disposing = new Map<string, Promise<void>>()
 async function acquire(workspaceRef: string, sqlite: ReturnType<typeof sdk>["SqliteLocalAgentStore"]) {
-  const entry = stores.get(workspaceRef) ?? { store: sqlite.open({ workspaceRef }), users: 0 }
-  stores.set(workspaceRef, entry)
+  let entry = stores.get(workspaceRef)
+  if (!entry) {
+    const prior = disposing.get(workspaceRef)
+    const store = prior
+      ? prior.catch(() => {}).then(() => sqlite.open({ workspaceRef }))
+      : sqlite.open({ workspaceRef })
+    entry = { store, users: 0 }
+    stores.set(workspaceRef, entry)
+  }
   entry.users++
+  let released = false
   try {
     const store = await entry.store
     return {
       store,
       async release() {
+        if (released) return
+        released = true
         if (--entry.users > 0) return
-        stores.delete(workspaceRef)
-        await store.dispose()
+        if (stores.get(workspaceRef) === entry) stores.delete(workspaceRef)
+        const done = store.dispose()
+        disposing.set(workspaceRef, done)
+        try { await done }
+        finally { if (disposing.get(workspaceRef) === done) disposing.delete(workspaceRef) }
       },
     }
   }
   catch (error) {
-    if (stores.get(workspaceRef) === entry) stores.delete(workspaceRef)
+    entry.users--
+    if (entry.users <= 0 && stores.get(workspaceRef) === entry) stores.delete(workspaceRef)
     throw error
   }
 }
