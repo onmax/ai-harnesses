@@ -10,11 +10,11 @@ export { steerAcp } from "./acp-steering.js"
 export * from "./acp.js"
 export { cursor, nativeCursor } from "./cursor.js"
 export { opencode, nativeOpencode } from "./opencode.js"
-export { getHarness } from "./drivers.js"
+export { getHarness, type HarnessId } from "./drivers.js"
 export { pi, nativePi } from "./pi.js"
 export { muse, nativeMuse } from "./muse.js"
 export { claudeCode, nativeClaudeCode } from "./claude.js"
-export type { HarnessLaunch, HarnessInspection, HarnessOptions } from "./shared.js"
+export type { ConfiguredHarness, Driver, HarnessLaunch, HarnessInspection, HarnessOptions, InspectOptions, OpenOptions } from "./shared.js"
 
 export type SteeringResult = "accepted" | "unsupported" | "unavailable"
 
