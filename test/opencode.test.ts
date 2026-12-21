@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from "node:http"
 import { join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { collect } from "./fixtures/events.js"
+import { openCodeTurn } from "../src/opencode-turn.js"
 import { opencode } from "../src/opencode.js"
 
 async function fixture(v2: boolean) {
@@ -209,4 +210,28 @@ test.each([false, true])("launches a private server with MCP, custom argv and a 
   expect(mcp?.authorization).toBe("Basic " + Buffer.from("opencode:private").toString("base64"))
   await expect(opened.start({ text: "fail" })).rejects.toThrow("500")
   expect(calls.filter(call => call.path === prompt)).toHaveLength(1)
+})
+
+test("parses SSE frames when CRLF pairs split across stream chunks", async () => {
+  const encoder = new TextEncoder()
+  const parts = [
+    "data: {\"type\":\"message.part.delta\",\r",
+    "\ndata: \"properties\":{\"sessionID\":\"s1\",\"partID\":\"p1\",\"messageID\":\"m1\",\"field\":\"text\",\"delta\":\"ok\"}}\r",
+    "\n\r",
+    "\ndata: {\"type\":\"session.idle\",\"properties\":{\"sessionID\":\"s1\"}}\r\n\r\n",
+  ]
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      for (const part of parts) controller.enqueue(encoder.encode(part))
+      controller.close()
+    },
+  })
+  const turn = openCodeTurn(
+    { v2: false, external: undefined, prefix: "", subscribe: async () => stream, json: async () => ({}), close: async () => {} },
+    "s1", undefined, "hi", [], true,
+  )
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "text", text: "ok", phase: "final" },
+    { type: "terminal", outcome: "completed" },
+  ])
 })

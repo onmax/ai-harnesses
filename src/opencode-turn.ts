@@ -2,8 +2,6 @@
  * Subscribe before admitting input. OpenCode 1 emits both part snapshots
  * and deltas. OpenCode 2 emits step and execution events on a global stream.
  */
-import { createInterface } from "node:readline"
-import { Readable } from "node:stream"
 import { count, eventQueue, object, string } from "./shared.js"
 import type { Server } from "./opencode-server.js"
 import type { Turn } from "./index.js"
@@ -11,20 +9,50 @@ import type { Turn } from "./index.js"
 type Frame = Record<string, unknown>
 type Image = { mimeType: string, name?: string, uri: string }
 
-async function* frames(stream: Awaited<ReturnType<Server["subscribe"]>>) {
-  const input = Readable.from(stream.pipeThrough(new TextDecoderStream()))
+async function readFrames(
+  stream: Awaited<ReturnType<Server["subscribe"]>>,
+  onFrame: (frame: Frame) => boolean,
+) {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
   const data: string[] = []
+  const newline = /\r\n?|\n/g
+  let buffer = ""
+  let skipLf = false
   try {
-    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-      if (line.startsWith("data:")) data.push(line.slice(line[5] === " " ? 6 : 5))
-      if (line === "" && data.length) {
-        const payload = data.join("\n")
-        data.length = 0
-        if (payload) yield object(JSON.parse(payload))
+    for (;;) {
+      const { done, value } = await reader.read()
+      const text = done ? decoder.decode() : decoder.decode(value, { stream: true })
+      if (!text && !done) continue
+      newline.lastIndex = buffer.length
+      buffer += text
+      let start = skipLf && text.startsWith("\n") ? 1 : 0
+      if (start) newline.lastIndex = start
+      skipLf = text.endsWith("\r")
+      for (let match = newline.exec(buffer); match; match = newline.exec(buffer)) {
+        const end = match.index
+        if (end === start) {
+          if (data.length) {
+            const payload = data.length === 1 ? data[0] : data.join("\n")
+            data.length = 0
+            if (payload && onFrame(object(JSON.parse(payload)))) return
+          }
+        }
+        else if (
+          end - start >= 5
+          && buffer.charCodeAt(start) === 100
+          && buffer.startsWith("data:", start)
+        ) {
+          const offset = start + (buffer.charCodeAt(start + 5) === 32 ? 6 : 5)
+          data.push(buffer.slice(offset, end))
+        }
+        start = newline.lastIndex
       }
+      if (start) buffer = buffer.slice(start)
+      if (done) break
     }
   }
-  finally { input.destroy() }
+  finally { await reader.cancel().catch(() => {}) }
   throw new Error("OpenCode event stream disconnected")
 }
 
@@ -170,10 +198,10 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
 
   async function listen(stream: Awaited<ReturnType<Server["subscribe"]>>) {
     try {
-      for await (const frame of frames(stream)) {
+      await readFrames(stream, frame => {
         receive(frame)
-        if (queue.done) return
-      }
+        return queue.done
+      })
     }
     catch (error) {
       if (!interrupting) queue.fail(error)
