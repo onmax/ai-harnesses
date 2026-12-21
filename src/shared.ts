@@ -67,6 +67,7 @@ const EMPTY: Record<string, unknown> = Object.freeze({})
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return EMPTY
+  // SAFETY: The guard excludes null, primitives and arrays. String-keyed reads remain unknown.
   return value as Record<string, unknown>
 }
 

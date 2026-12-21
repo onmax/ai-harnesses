@@ -16,39 +16,21 @@ async function readFrames(
   const reader = stream.getReader()
   const decoder = new TextDecoder()
   const data: string[] = []
+  const newline = /\r\n?|\n/g
   let buffer = ""
   let skipLf = false
   try {
     for (;;) {
       const { done, value } = await reader.read()
       const text = done ? decoder.decode() : decoder.decode(value, { stream: true })
-      if (text) buffer += text
-      let start = 0
-      const len = buffer.length
-      if (skipLf && len > 0) {
-        if (buffer.charCodeAt(0) === 10) start = 1
-        skipLf = false
-      }
-      while (start < len) {
-        const lf = buffer.indexOf("\n", start)
-        const cr = buffer.indexOf("\r", start)
-        let end: number
-        let next: number
-        if (cr >= 0 && (lf < 0 || cr < lf)) {
-          end = cr
-          if (cr + 1 < len) {
-            next = buffer.charCodeAt(cr + 1) === 10 ? cr + 2 : cr + 1
-          }
-          else {
-            skipLf = true
-            next = cr + 1
-          }
-        }
-        else if (lf >= 0) {
-          end = lf
-          next = lf + 1
-        }
-        else break
+      if (!text && !done) continue
+      newline.lastIndex = buffer.length
+      buffer += text
+      let start = skipLf && text.startsWith("\n") ? 1 : 0
+      if (start) newline.lastIndex = start
+      skipLf = text.endsWith("\r")
+      for (let match = newline.exec(buffer); match; match = newline.exec(buffer)) {
+        const end = match.index
         if (end === start) {
           if (data.length) {
             const payload = data.length === 1 ? data[0] : data.join("\n")
@@ -64,7 +46,7 @@ async function readFrames(
           const offset = start + (buffer.charCodeAt(start + 5) === 32 ? 6 : 5)
           data.push(buffer.slice(offset, end))
         }
-        start = next
+        start = newline.lastIndex
       }
       if (start) buffer = buffer.slice(start)
       if (done) break
