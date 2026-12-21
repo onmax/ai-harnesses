@@ -47,10 +47,19 @@ function answersFor(questions: Frame[], answers: Frame) {
   })
 }
 
+interface ItemState {
+  frame: Frame
+  emittedLen: number
+  textLen: number
+  hasText: boolean
+  summary?: string[][]
+  summaryLen: number
+}
+
 export function museTurn(sessionId: string, id: string, command: Command, options: OpenOptions) {
   const queue = eventQueue()
   const { emit, events } = queue
-  const items = new Map<string, Frame>()
+  const items = new Map<string, ItemState>()
   const requests = new Map<string, Frame>()
   let usage: Usage | undefined
   let hasSubagents = false
@@ -70,33 +79,85 @@ export function museTurn(sessionId: string, id: string, command: Command, option
     emit({ type: "usage", scope: "turn", tokens: { ...usage, reasoningOutputTokens: usage.reasoningTokens }, raw })
   }
 
+  function emitText(kind: unknown, key: string, suffix: string) {
+    if (!suffix) return
+    if (kind === "reasoning") emit({ type: "reasoning", id: key, text: suffix })
+    else emit({ type: "text", id: key, messageId: key, phase: "final", text: suffix })
+  }
+
   function publish(item: Frame, delta?: Frame) {
     const key = String(item.itemId)
     const previous = items.get(key)
     if (delta) {
-      if (!previous || previous.status !== "inProgress") return
+      if (!previous || previous.frame.status !== "inProgress") return
       const field = string(delta.field) ?? "text"
       const index = /^summary\.(\d+)$/.exec(field)?.[1]
       if (index && Number(index) < 100) {
-        const summary = Array.isArray(previous.summary) ? [...previous.summary] : []
-        summary[Number(index)] = (summary[Number(index)] ?? "") + delta.delta
-        item = { ...previous, summary }
+        const slot = Number(index)
+        const chunk = String(delta.delta)
+        if (!previous.summary) {
+          previous.summary = Array.isArray(previous.frame.summary)
+            ? previous.frame.summary.map(part => part == null ? [] : [String(part)])
+            : []
+        }
+        const prevSlots = previous.summary.length
+        while (previous.summary.length <= slot) previous.summary.push([])
+        previous.summary[slot].push(chunk)
+        if (!previous.hasText && (previous.frame.kind === "agentMessage" || previous.frame.kind === "reasoning")) {
+          if (slot >= prevSlots - 1) {
+            const sep = prevSlots === 0 ? "\n".repeat(slot) : slot >= prevSlots ? "\n".repeat(slot - prevSlots + 1) : ""
+            const added = sep + chunk
+            const prevLen = previous.summaryLen
+            previous.summaryLen = prevLen + added.length
+            if (previous.summaryLen > previous.emittedLen) {
+              const suffix = added.slice(Math.max(0, previous.emittedLen - prevLen))
+              previous.emittedLen = previous.summaryLen
+              emitText(previous.frame.kind, key, suffix)
+            }
+          }
+          else {
+            const full = previous.summary.map(parts => parts.join("")).join("\n")
+            previous.summaryLen = full.length
+            const suffix = full.slice(previous.emittedLen)
+            previous.emittedLen = full.length
+            emitText(previous.frame.kind, key, suffix)
+          }
+        }
+        return
       }
-      else if (field === "text") item = { ...previous, text: String(previous.text ?? "") + delta.delta }
-      else if (field === "visibleOutput" || field === "output") {
-        item = { ...previous, visibleOutput: String(previous.visibleOutput ?? "") + delta.delta }
+      if (field === "text") {
+        const chunk = String(delta.delta)
+        const prevLen = previous.textLen
+        previous.textLen = prevLen + chunk.length
+        previous.hasText = previous.textLen > 0
+        if (previous.frame.kind === "agentMessage" || previous.frame.kind === "reasoning") {
+          if (previous.textLen > previous.emittedLen) {
+            const suffix = chunk.slice(Math.max(0, previous.emittedLen - prevLen))
+            previous.emittedLen = previous.textLen
+            emitText(previous.frame.kind, key, suffix)
+          }
+        }
+        return
+      }
+      if (field === "visibleOutput" || field === "output") {
         emit({ type: "data", id: key, kind: "item/delta", value: delta.delta })
       }
-      else return
+      return
     }
-    else if (previous && Number(previous.revision) >= Number(item.revision)) return
-    items.set(key, item)
+    if (previous && Number(previous.frame.revision) >= Number(item.revision)) return
+    const textVal = string(item.text)
+    const summaryVal = Array.isArray(item.summary) ? item.summary.join("\n") : undefined
+    const fullText = textVal ?? summaryVal ?? string(item.fallbackText) ?? ""
+    const prevEmitted = previous?.emittedLen ?? 0
+    items.set(key, {
+      frame: item,
+      emittedLen: fullText.length,
+      textLen: textVal?.length ?? 0,
+      hasText: textVal !== undefined,
+      summaryLen: summaryVal?.length ?? 0,
+    })
     if (item.kind === "agentMessage" || item.kind === "reasoning") {
-      const text = (value?: Frame) => string(value?.text) ?? (Array.isArray(value?.summary) ? value.summary.join("\n") : string(value?.fallbackText) ?? "")
-      const suffix = text(item).slice(text(previous).length)
-      if (!suffix) return
-      if (item.kind === "reasoning") emit({ type: "reasoning", id: key, text: suffix })
-      else emit({ type: "text", id: key, messageId: key, phase: "final", text: suffix })
+      emitText(item.kind, key, fullText.slice(prevEmitted))
     }
     else if (item.kind === "workflow" || item.kind === "subagent") {
       hasSubagents = true
@@ -106,7 +167,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
       const name = string(item.tool) ?? String(item.kind)
       const input = toolArgs(item.args ?? item.commandText)
       if (!previous) emit({ type: "tool-start", id: key, name, input })
-      if (item.status !== "inProgress" && (!previous || previous.status === "inProgress")) {
+      if (item.status !== "inProgress" && (!previous || previous.frame.status === "inProgress")) {
         emit({
           type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
           output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText,
