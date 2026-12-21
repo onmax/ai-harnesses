@@ -8,15 +8,21 @@ import { nativePi } from "./pi.js"
 import { nativeMuse } from "./muse.js"
 import type { Driver } from "./shared.js"
 
-const drivers: Record<string, Driver> = {
+const drivers = {
   "claude-code": nativeClaudeCode,
   codex: codexDriver, cursor: nativeCursor, opencode: nativeOpencode,
   pi: nativePi, muse: nativeMuse,
   acp: nativeAcp, antigravity: nativeAntigravity, fx: nativeFx, gemini: nativeGemini,
   grok: nativeGrok, kimi: nativeKimi, kiro: nativeKiro,
-}
+} satisfies Record<string, Driver>
 
-export function getHarness(id: string): Driver {
-  if (!Object.hasOwn(drivers, id)) throw new Error("Unknown harness: " + id)
-  return drivers[id]
+export type HarnessId = keyof typeof drivers
+
+const registry: Record<string, Driver> = drivers
+
+export function getHarness(id: HarnessId | (string & {})): Driver {
+  if (!Object.hasOwn(registry, id)) {
+    throw new Error(`Unknown harness: ${id}. Available harnesses: ${Object.keys(registry).join(", ")}`)
+  }
+  return registry[id]
 }

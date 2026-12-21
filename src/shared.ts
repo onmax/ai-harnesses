@@ -46,7 +46,12 @@ export type OpenOptions = Parameters<Driver["open"]>[0]
 export type InspectOptions = Parameters<Driver["inspect"]>[0]
 export type HarnessOptions = Partial<Omit<OpenOptions, "cursor">>
 
-export function configure(driver: Driver) {
+export interface ConfiguredHarness {
+  inspect(): Promise<HarnessInspection>
+  open(cursor?: unknown): Promise<Session>
+}
+
+export function configure(driver: Driver): (options?: HarnessOptions) => ConfiguredHarness {
   return (options: HarnessOptions = {}) => {
     const launch = { environment: process.env, settings: {}, ...options }
     return {
