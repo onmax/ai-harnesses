@@ -55,6 +55,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         event("item/completed", { item: { ...call, id: "local", server: "app", status: "failed", result: null, error: { message: "Invalid" } } })
         return complete("completed")
       }
+      if (process.env.SCENARIO === "compaction") {
+        event("item/started", { item: { id: "compaction", type: "contextCompaction" } })
+        event("item/completed", { item: { id: "compaction", type: "contextCompaction" } })
+        return complete("completed")
+      }
       if (process.env.SCENARIO === "approvals") {
         const form = serverName => ({ serverName, mode: "form", requestedSchema: { type: "object", required: ["confirm"], properties: { confirm: { type: "string", enum: ["allow_once", "deny"] } } } })
         event("item/commandExecution/requestApproval", { command: "pwd" }, "command")

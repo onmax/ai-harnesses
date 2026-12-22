@@ -83,6 +83,9 @@ transport errors as well. Close the session in a `finally` block.
 - Use the `phase` on text events to distinguish commentary from the final
   answer. Reasoning, tool starts and results, plans, diffs and tasks have
   separate events. Drivers emit only what the protocol supplies.
+- Claude, Codex and OpenCode report a compacted context as a `data` event with
+  the kind `context-compaction`. Claude also gives the trigger, the token counts
+  before and after, and the duration. Claude API retries are `warning` events.
 - Answer `approval` events with `turn.respond(id, { approved })` and `input`
   events with `turn.respond(id, { answers })`. Match the request ID.
 - Call `turn.steer(text)` to send a correction to the active turn. Only

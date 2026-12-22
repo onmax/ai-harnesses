@@ -133,6 +133,16 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
     else if (frame.type === "system" && typeof frame.subtype === "string" && frame.subtype.startsWith("task_")) {
       emit({ type: "task", id: string(frame.task_id), kind: frame.subtype, value: frame })
     }
+    else if (frame.type === "system" && frame.subtype === "compact_boundary") {
+      const metadata = object(frame.compact_metadata)
+      emit({ type: "data", id: string(frame.uuid), kind: "context-compaction", value: {
+        trigger: string(metadata.trigger), tokensBefore: count(metadata.pre_tokens), tokensAfter: count(metadata.post_tokens), durationMs: count(metadata.duration_ms),
+      } })
+    }
+    else if (frame.type === "system" && frame.subtype === "api_retry") {
+      const cause = typeof frame.error_status === "number" ? "HTTP " + frame.error_status : string(frame.error) ?? "connection error"
+      emit({ type: "warning", message: `Claude API request failed (${cause}). Retry ${frame.attempt} of ${frame.max_retries} in ${frame.retry_delay_ms} ms.` })
+    }
     else if (frame.type === "result") {
       const failed = frame.is_error === true || frame.subtype !== "success"
       const continuing = !failed && !interrupted && steers.size > 0 && echoes.some(uuid => typeof uuid === "string")

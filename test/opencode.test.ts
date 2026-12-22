@@ -49,6 +49,11 @@ async function fixture(v2: boolean) {
         stream.write('data:{"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
         stream.end()
       }
+      if (body.includes("compact")) {
+        send("session.compacted", { sessionID: "ses_other" })
+        send("session.compacted", { sessionID: id })
+        send(v2 ? "session.execution.succeeded" : "session.idle", { sessionID: id })
+      }
       if (body.includes("hello")) {
         send(v2 ? "session.execution.succeeded" : "session.idle", { sessionID: "ses_other" })
         if (v2) {
@@ -124,6 +129,14 @@ test.each([false, true])("closes the event stream when a permission reply fails 
   }
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "failed", reason: "OpenCode returned HTTP 500" })
   await expect.poll(streamClosed).toBe(true)
+})
+
+test.each([false, true])("reports context compaction of its own session (v2=%s)", async v2 => {
+  const { agent } = await fixture(v2)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "compact" })
+  expect(await collect(turn.events)).toMatchObject([{ type: "data", kind: "context-compaction" }, { type: "terminal", outcome: "completed" }])
 })
 
 test("receives a multiline OpenCode event after an empty event with carriage returns", async () => {
