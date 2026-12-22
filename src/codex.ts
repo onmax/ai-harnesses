@@ -63,6 +63,7 @@ const policies = {
 
 async function images(directory: string, attachments: Parameters<Session["start"]>[0]["attachments"]) {
   if (!attachments?.length) return []
+  if (attachments.some(file => file.type === "file")) throw new Error("Codex accepts image attachments only")
   const files = await readdir(directory)
   return Promise.all(attachments.filter(file => /^image\/(gif|jpeg|png|webp)$/.test(file.mimeType)).map(async ({ id, mimeType }) => {
     const file = files.find(name => name.startsWith(id + "."))

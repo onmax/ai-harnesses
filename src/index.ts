@@ -53,7 +53,7 @@ export interface Session {
   readonly createdAt?: string
   start(input: {
     text: string
-    attachments?: { type: "image", id: string, mimeType: string, name: string, sizeBytes: number }[]
+    attachments?: { type: "image" | "file", id: string, mimeType: string, name: string, sizeBytes: number }[]
   }): Promise<Turn>
   close(): Promise<void>
 }

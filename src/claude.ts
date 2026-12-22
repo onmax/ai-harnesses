@@ -167,9 +167,9 @@ export const nativeClaudeCode: Driver = {
         id: threadId, cwd, cursor: actual, resumed: cursor === actual, model, close,
         capabilities: { steer: true }, attachmentsDirectory: await files.path,
         async start({ text, attachments }) {
-          const images = await files.images(attachments)
+          const images = await files.images(attachments, "application/pdf")
           return cli.start(actual, [
-            ...images.map(({ data, mimeType }) => ({ type: "image", source: { type: "base64", media_type: mimeType, data } })),
+            ...images.map(({ data, mimeType }) => ({ type: mimeType === "application/pdf" ? "document" : "image", source: { type: "base64", media_type: mimeType, data } })),
             { type: "text", text },
           ], options.approvalPolicy === "never", mcp)
         },

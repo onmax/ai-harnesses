@@ -47,7 +47,7 @@ launcher. An explicit `environment` replaces the inherited process environment.
 | Factory | ID | Runtime and limits |
 | --- | --- | --- |
 | `codex` | `codex` | Native `codex app-server`. Reports model names, quota windows, response usage and cumulative totals. |
-| `claudeCode` | `claude-code` | Claude Code CLI with stream JSON. Forwards images, MCP and additional directories. Text can wait for a tool or result to determine its phase. |
+| `claudeCode` | `claude-code` | Claude Code CLI with stream JSON. Forwards images, PDF files, MCP and additional directories. Text can wait for a tool or result to determine its phase. |
 | `opencode` | `opencode` | Starts a local OpenCode HTTP server or connects to `settings.serverUrl` with optional `settings.serverPassword`. Only a private server receives session MCP credentials. Steering requires API v2. Use a `provider/model` ID. |
 | `cursor` | `cursor` | Optional in-process Cursor SDK and SQLite store. Requires `CURSOR_API_KEY`. Runs locally without a CLI launcher. |
 | `pi` | `pi` | Pi RPC, with a temporary extension for permissions and HTTP MCP. The process needs access to the extension file. Use a `provider/model` ID. |
@@ -96,6 +96,8 @@ transport errors as well. Close the session in a `finally` block.
   `<id>.png`, then supply `{ type: "image", id, name, mimeType, sizeBytes }`
   in `session.start({ text, attachments })`. Use a unique file-safe ID.
   Closing the session removes the temporary directory.
+- Claude also accepts a PDF. Write `<id>.pdf` and use `type: "file"` with the
+  MIME type `application/pdf`. Other harnesses reject `file` attachments.
 
 ## Host API
 
