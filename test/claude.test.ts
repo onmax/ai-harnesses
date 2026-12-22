@@ -163,3 +163,9 @@ test("reports weekly model quotas, monthly spend and resolved Claude model IDs",
   expect(extra.models).toBeUndefined()
   expect(extra.usageLimits?.windows.at(-1)).toMatchObject({ id: "monthly_spend", kind: "monthly", usedPercent: 75 })
 })
+
+test("uses extra usage when the spend and limit have different currencies", async () => {
+  const { agent } = await fixture()
+  const inspection = await agent("mixed").inspect()
+  expect(inspection.usageLimits?.windows.at(-1)).toMatchObject({ id: "monthly_spend", usedPercent: 90 })
+})
