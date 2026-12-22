@@ -21,6 +21,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       model_scoped: [{ display_name: "Sonnet", utilization: 100, resets_at: "2030-01-01T00:00:00Z" }],
       spend: { enabled: true, used: { currency: "USD", exponent: 2, amount_minor: 125 }, limit: { currency: "USD", exponent: 2, amount_minor: 500 } },
       extra_usage: { is_enabled: true, utilization: 99 },
+    } : process.env.ANTHROPIC_API_KEY === "mixed" ? {
+      spend: { enabled: true, used: { currency: "EUR", exponent: 2, amount_minor: 125 }, limit: { currency: "USD", exponent: 2, amount_minor: 500 } },
+      extra_usage: { is_enabled: true, utilization: 90 },
     } : process.env.ANTHROPIC_API_KEY === "extra" ? {
       extra_usage: { is_enabled: true, used_credits: 75, monthly_limit: 100, utilization: 1 },
     } : {}
