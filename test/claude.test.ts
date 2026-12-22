@@ -169,3 +169,17 @@ test("uses extra usage when the spend and limit have different currencies", asyn
   const inspection = await agent("mixed").inspect()
   expect(inspection.usageLimits?.windows.at(-1)).toMatchObject({ id: "monthly_spend", usedPercent: 90 })
 })
+
+test("reports context compaction and API retries", async () => {
+  const { agent } = await fixture()
+  const session = await agent("fixture").open()
+  onTestFinished(() => session.close())
+  const events = []
+  for await (const event of (await session.start({ text: "compact" })).events) events.push(event)
+  expect(events).toMatchObject([
+    { type: "warning", message: "Claude API request failed (HTTP 529). Retry 1 of 10 in 500 ms." },
+    { type: "warning", message: "Claude API request failed (unknown). Retry 2 of 10 in 900 ms." },
+    { type: "data", id: "boundary", kind: "context-compaction", value: { trigger: "auto", tokensBefore: 180000, tokensAfter: 20000, durationMs: 42 } },
+    { type: "terminal", outcome: "completed" },
+  ])
+})

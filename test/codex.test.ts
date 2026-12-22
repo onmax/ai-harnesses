@@ -234,3 +234,11 @@ test("approval-required keeps every command and MCP form interactive", async () 
   }
   expect(asked).toEqual(["command", "network", "extra", "external", "local"])
 })
+
+test("reports context compaction once", async () => {
+  const { options } = await fixture("compaction")
+  const turn = await (await nativeCodex.open(options)).start({ text: "Hello" })
+  const events = []
+  for await (const event of turn.events) if (event.type === "data") events.push(event)
+  expect(events).toEqual([{ type: "data", id: "compaction", kind: "context-compaction", value: {} }])
+})

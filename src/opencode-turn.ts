@@ -171,6 +171,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       const state = object(part.state)
       if (state.status !== "pending") tool(String(part.callID ?? part.id), String(part.tool), state, state.status !== "running")
     }
+    else if (type === "session.compacted") emit({ type: "data", id: string(frame.id), kind: "context-compaction", value: {} })
     else if (type === "session.tool.input.started") tools.set(String(data.id), { name: String(data.name), input: undefined })
     else if (type === "session.tool.called" || type === "session.tool.success" || type === "session.tool.failed") {
       const id = String(data.id)

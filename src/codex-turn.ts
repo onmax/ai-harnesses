@@ -153,6 +153,9 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
               yield { type: "data", id: key, kind: "userMessage", value: text }
             }
           }
+          else if (item.type === "contextCompaction") {
+            if (completed) yield { type: "data", id: key, kind: "context-compaction", value: {} }
+          }
           else if (item.type === "subAgentActivity") yield { type: "task", id: key, kind: method, value: item }
           else if (["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"].includes(String(item.type))) {
             yield tool(item, completed, localServer)
