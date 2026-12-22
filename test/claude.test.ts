@@ -56,6 +56,19 @@ test("forwards the environment, gateway, MCP and images and steers a single Clau
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "aborted" })
 })
 
+test("sends a PDF as a document and rejects other files", async () => {
+  const { agent, frames } = await fixture()
+  const session = await agent("first").open()
+  onTestFinished(() => session.close())
+  await writeFile(join(session.attachmentsDirectory, "a.pdf"), "pdf")
+  const file = { type: "file" as const, id: "a", name: "report.pdf", mimeType: "application/pdf", sizeBytes: 3 }
+  await expect(session.start({ text: "hello", attachments: [{ ...file, mimeType: "text/csv" }] })).rejects.toThrow("does not accept this file type")
+  const turn = await session.start({ text: "hello", attachments: [file] })
+  await turn.interrupt()
+  for await (const _ of turn.events);
+  expect((await frames())[2].message.content[0]).toEqual({ type: "document", source: { type: "base64", media_type: "application/pdf", data: "cGRm" } })
+})
+
 test("fails when Claude Code does not report applying the MCP servers", async () => {
   const { agent } = await fixture()
   await expect(agent("legacy").open()).rejects.toThrow("Update Claude Code to 2.1.326 or newer")

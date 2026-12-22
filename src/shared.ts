@@ -99,13 +99,14 @@ export function attachments() {
   return {
     path,
     close: async () => rm(await path, { recursive: true, force: true }),
-    async images(files: Parameters<Session["start"]>[0]["attachments"]) {
+    async images(files: Parameters<Session["start"]>[0]["attachments"], fileType?: string) {
       if (!files?.length) return []
+      if (files.some(file => file.type === "file" && file.mimeType !== fileType)) throw new Error("The harness does not accept this file type")
       const dir = await path
       const names = await readdir(dir)
       return Promise.all(files.map(async ({ id, mimeType }) => {
         const name = names.find(file => file.startsWith(id + "."))
-        if (!name) throw new Error("Missing image attachment")
+        if (!name) throw new Error("Missing attachment")
         return { mimeType, data: await readFile(join(dir, name), "base64") }
       }))
     },
