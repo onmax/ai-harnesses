@@ -3,20 +3,28 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test } from "vitest"
-import { pi } from "../src/pi.js"
+import { pi, type HarnessOptions } from "../src/index.js"
 import { collect } from "./fixtures/events.js"
 
-async function fixture() {
+async function fixture(options: HarnessOptions = {}) {
   const cwd = await mkdtemp(join(tmpdir(), "pi-fixture-"))
   onTestFinished(() => rm(cwd, { force: true, recursive: true }))
   const LOG = join(cwd, "log")
   const agent = pi({
+    ...options,
     cwd, command: process.execPath, args: [fileURLToPath(new URL("fixtures/pi.mjs", import.meta.url)), "--no-approve"],
     environment: { LOG, GATEWAY: "gateway" }, model: "gateway/org/model",
     mcp: async () => ({ name: "example", endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
   })
   return { agent, cwd, frames: async () => (await readFile(LOG, "utf8")).trim().split("\n").map(line => JSON.parse(line)) }
 }
+
+test("Pi keeps session defaults when a caller forwards undefined options", async () => {
+  const { agent } = await fixture({ onConnect: undefined, threadId: undefined })
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  expect(session.id).toBeTruthy()
+})
 
 test("Pi streams through agent_end, passes images, steers and answers extension dialogs", async () => {
   const { agent, cwd, frames } = await fixture()
