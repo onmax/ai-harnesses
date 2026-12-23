@@ -14,10 +14,32 @@ const headers = {
   authorization: process.env.MCP_AUTHORIZATION,
 }
 async function forward(line) {
-  const request = JSON.parse(line)
+  let request
+  try {
+    request = JSON.parse(line)
+  } catch {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }))
+    return
+  }
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }))
+    return
+  }
   try {
     const response = await fetch(process.env.MCP_ENDPOINT, { method: "POST", headers, body: line, redirect: "error" })
-    if (!response.ok) throw new Error("MCP HTTP " + response.status)
+    const type = (response.headers.get("content-type") ?? "").toLowerCase()
+    if (!response.ok) {
+      if (type.includes("application/json")) {
+        const body = await response.json().catch(() => null)
+        if (body && typeof body === "object" && !Array.isArray(body) && body.jsonrpc === "2.0" && ("error" in body || "result" in body)) {
+          console.log(JSON.stringify(body))
+          return
+        }
+      } else {
+        await response.body?.cancel().catch(() => {})
+      }
+      throw new Error("MCP HTTP " + response.status)
+    }
     const session = response.headers.get("mcp-session-id")
     if (session) headers["mcp-session-id"] = session
     if (response.status === 202 || !response.body) return
@@ -25,7 +47,7 @@ async function forward(line) {
       if (request.method === "initialize" && message.result?.protocolVersion) headers["mcp-protocol-version"] = message.result.protocolVersion
       console.log(JSON.stringify(message))
     }
-    if (!response.headers.get("content-type")?.includes("text/event-stream")) return deliver(await response.json())
+    if (!type.includes("text/event-stream")) return deliver(await response.json())
     const input = Readable.fromWeb(response.body.pipeThrough(new TextDecoderStream()))
     const data = []
     try {
@@ -39,10 +61,10 @@ async function forward(line) {
       }
     } finally { input.destroy() }
   } catch (error) {
-    if (request.id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error.message } }))
+    if (request.id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }))
   }
 }
-for await (const line of createInterface({ input: process.stdin })) if (line.trim()) void forward(line)
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) if (line.trim()) void forward(line)
 `
 
 export async function mcpServers(options: OpenOptions, http: boolean): Promise<McpServer[]> {

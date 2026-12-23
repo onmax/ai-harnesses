@@ -171,6 +171,62 @@ test.each([
     : { id: 1, result: { tools: [] } })
 })
 
+test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-RPC errors", async () => {
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on("data", chunk => chunks.push(chunk))
+    request.on("end", () => {
+      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id: number, method: string }
+      if (rpc.method === "tools/call") {
+        response.writeHead(400, { "content-type": "application/json" })
+        response.end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          error: { code: -32602, message: "Missing required param: query", data: { field: "query" } },
+        }))
+        return
+      }
+      if (rpc.method === "bad/gateway") {
+        response.writeHead(502, { "content-type": "text/plain" })
+        response.end("Bad Gateway")
+        return
+      }
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { ok: true } }))
+    })
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  onTestFinished(() => { server.close() })
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("No port")
+  const { options, frames } = await fixture("stdio", { mcp: async () => ({ endpoint: "http://127.0.0.1:" + address.port + "/mcp", authorizationHeader: "Bearer fixture" }) })
+  const session = await antigravity(options).open()
+  onTestFinished(() => session.close())
+  const bridge = (await frames()).find(frame => frame.method === "session/new").params.mcpServers[0]
+  const env = Object.fromEntries(bridge.env.map(({ name, value }: { name: string, value: string }) => [name, value]))
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = execFile(process.execPath, bridge.args, { env }, (error, stdout) => error ? reject(error) : resolve(stdout))
+    onTestFinished(() => { child.kill() })
+    child.stdin!.end([
+      "not-json",
+      "null",
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "bad/gateway" }),
+    ].join("\n") + "\n")
+  })
+  const replies = output.trim().split("\n").map(line => JSON.parse(line) as { id: number | null, result?: unknown, error?: unknown })
+  expect(replies).toEqual(expect.arrayContaining([
+    { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+    { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } },
+    { jsonrpc: "2.0", id: 1, result: { ok: true } },
+    { jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Missing required param: query", data: { field: "query" } } },
+    { jsonrpc: "2.0", id: 3, error: { code: -32603, message: "MCP HTTP 502" } },
+  ]))
+  expect(replies).toHaveLength(5)
+})
+
 test("allows unattended edits only when every path stays in the workspace", async () => {
   const { cwd } = await fixture()
   const { acpEvents } = await import("../src/acp-events.js")
