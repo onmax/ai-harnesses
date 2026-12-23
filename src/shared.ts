@@ -57,8 +57,9 @@ export function configure(driver: Driver): (options?: HarnessOptions) => Configu
     return {
       inspect: () => driver.inspect(launch),
       open: (cursor?: unknown) => driver.open({
-        cwd: process.cwd(), threadId: crypto.randomUUID(), runtimeMode: "approval-required",
-        onConnect() {}, ...launch, cursor,
+        ...launch, cursor,
+        cwd: launch.cwd ?? process.cwd(), threadId: launch.threadId ?? crypto.randomUUID(),
+        runtimeMode: launch.runtimeMode ?? "approval-required", onConnect: launch.onConnect ?? (() => {}),
       }),
     }
   }
