@@ -244,3 +244,24 @@ test("does not create another agent when a cancelled resume reports a missing ag
   await vi.waitFor(() => expect(store.dispose).toHaveBeenCalledOnce())
   expect(create).not.toHaveBeenCalled()
 })
+
+test("closing Cursor interrupts a pending MCP factory", async () => {
+  const { create, store } = fixture()
+  const pending = Promise.withResolvers<undefined>()
+  let close!: () => Promise<void>
+  const agent = cursor({
+    environment: { CURSOR_API_KEY: "fixture" },
+    onConnect(connection) { close = connection.close },
+    mcp() {
+      void close()
+      return pending.promise
+    },
+  })
+  const timer = setTimeout(() => pending.reject(new Error("MCP still pending")), 500)
+  try {
+    await expect(agent.open()).rejects.toThrow(/closed/i)
+    expect(create).not.toHaveBeenCalled()
+    expect(store.dispose).toHaveBeenCalledOnce()
+  }
+  finally { clearTimeout(timer) }
+})

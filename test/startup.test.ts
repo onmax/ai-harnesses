@@ -114,6 +114,6 @@ test.each(Object.entries({ claudeCode, muse }))("%s explains malformed JSON with
 })
 
 test("explains an unsupported Claude Code flag without including stderr", async () => {
-  const agent = claudeCode(fake(`console.error("private output: unknown option '--await-initialize'"); process.exit(1)`))
+  const agent = claudeCode(fake(`process.stderr.write("private output: unknown option '--await-"); setTimeout(() => console.error("initialize'"), 25)`))
   await expect(agent.open()).rejects.toThrow(/^Claude Code does not support --await-initialize\. Update Claude Code and retry\.$/)
 })

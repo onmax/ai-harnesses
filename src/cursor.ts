@@ -4,7 +4,7 @@
  */
 import { createRequire } from "node:module"
 import { cursorTurn, type CursorRun, type SendOptions } from "./cursor-turn.js"
-import { attachments, configure, inspectError, missingDirectory, object, string, type Driver, type OpenOptions } from "./shared.js"
+import { attachments, startupMcp, configure, inspectError, missingDirectory, object, string, type Driver, type OpenOptions } from "./shared.js"
 
 interface Store { dispose(): Promise<void> }
 interface Agent {
@@ -128,6 +128,8 @@ export const nativeCursor: Driver = {
         // The caller awaits the same cleanup through close().
       })
     }
+    const lifetime = new AbortController()
+    const startup = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal
     const stopped = Promise.withResolvers<never>()
     let starting = false
     async function release() {
@@ -136,9 +138,10 @@ export const nativeCursor: Driver = {
     }
     function close() {
       signal?.removeEventListener("abort", onAbort)
+      lifetime.abort(new Error("Cursor closed during startup"))
       return closing ??= (async () => {
         if (starting) {
-          stopped.reject(signal?.reason ?? new Error("Cursor closed during startup"))
+          stopped.reject(startup.reason)
           return files.close()
         }
         try { await active?.interrupt() }
@@ -169,7 +172,7 @@ export const nativeCursor: Driver = {
     try {
       signal?.addEventListener("abort", onAbort, { once: true })
       options.onConnect({ close })
-      const mcp = await options.mcp?.()
+      const mcp = await startupMcp(options, startup)
       signal?.throwIfAborted()
       if (closing) throw new Error("Cursor closed during startup")
       const config = agentOptions(options, lease.store, apiKey, mcp)

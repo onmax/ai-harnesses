@@ -95,7 +95,7 @@ export async function server(options: InspectOptions, cwd?: string, onConnect?: 
     if (!v2 && (await json("/global/health")).healthy !== true) throw new Error("OpenCode is not ready")
     const prefix = v2 ? "/api" : ""
     return {
-      close, v2, external, prefix, json,
+      close, signal, v2, external, prefix, json,
       async subscribe(cancel: AbortSignal) {
         const response = await request(prefix + "/event", "GET", undefined, cancel)
         if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {

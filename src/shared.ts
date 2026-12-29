@@ -96,6 +96,21 @@ export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspe
   }
 }
 
+export async function startupMcp(options: OpenOptions, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!options.mcp) return
+  const stopped = Promise.withResolvers<never>()
+  const cancel = () => stopped.reject(signal.reason)
+  signal.addEventListener("abort", cancel, { once: true })
+  try {
+    return await Promise.race([stopped.promise, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return options.mcp?.()
+    })])
+  }
+  finally { signal.removeEventListener("abort", cancel) }
+}
+
 export function attachments() {
   const path = mkdtemp(join(tmpdir(), "harness-attachments-"))
   return {
