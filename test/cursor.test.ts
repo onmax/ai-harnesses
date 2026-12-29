@@ -265,3 +265,16 @@ test("closing Cursor interrupts a pending MCP factory", async () => {
   }
   finally { clearTimeout(timer) }
 })
+
+test("aborting a pending Cursor store open releases the late lease", async () => {
+  const { open, store, create } = fixture()
+  const pending = Promise.withResolvers<typeof store>()
+  open.mockReturnValueOnce(pending.promise)
+  const controller = new AbortController()
+  const opening = cursor({ environment: { CURSOR_API_KEY: "fixture" }, signal: controller.signal }).open()
+  controller.abort()
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" })
+  pending.resolve(store)
+  await vi.waitFor(() => expect(store.dispose).toHaveBeenCalledOnce())
+  expect(create).not.toHaveBeenCalled()
+})

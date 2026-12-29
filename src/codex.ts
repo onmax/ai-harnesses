@@ -11,7 +11,7 @@ import { codexTurn, textInput } from "./codex-turn.js"
 import type { Harness, Session } from "./index.js"
 import { codexLaunch } from "./codex-home.js"
 import { codexWindows } from "./usage-limits.js"
-import { inspectError, string, type Driver } from "./shared.js"
+import { startupLifetime, startupMcp, inspectError, string, type Driver } from "./shared.js"
 
 async function catalog(rpc: CodexConnection) {
   const models = []
@@ -80,14 +80,16 @@ export const nativeCodex = {
     const rpc = connectCodex(options, cwd)
     const directory = mkdtemp(join(tmpdir(), "codex-attachments-"))
     let closing: Promise<void> | undefined
+    const lifetime = startupLifetime(options, "Codex")
     function close() {
+      lifetime.close()
       return closing ??= Promise.all([rpc.close(), directory.then(path => rm(path, { recursive: true, force: true }))]).then(() => undefined)
     }
     options.onConnect({ close })
     try {
       const attachmentsDirectory = await directory
       await rpc.initialize()
-      const mcp = await options.mcp?.()
+      const mcp = await startupMcp(options, lifetime.signal)
       const server = mcp?.name ?? "tools"
       if (skillRoots?.length) await rpc.request("skills/extraRoots/set", { extraRoots: skillRoots })
       const policy = policies[options.runtimeMode]

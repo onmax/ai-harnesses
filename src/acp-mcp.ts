@@ -3,7 +3,7 @@
  * the agent. Only the server environment carries the endpoint and bearer token.
  */
 import type { McpServer } from "@agentclientprotocol/sdk/unstable"
-import type { OpenOptions } from "./shared.js"
+import { startupMcp, type OpenOptions } from "./shared.js"
 
 const bridge = String.raw`
 import { createInterface } from "node:readline"
@@ -67,8 +67,8 @@ async function forward(line) {
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) if (line.trim()) void forward(line)
 `
 
-export async function mcpServers(options: OpenOptions, http: boolean): Promise<McpServer[]> {
-  const server = await options.mcp?.()
+export async function mcpServers(options: OpenOptions, signal: AbortSignal, http: boolean): Promise<McpServer[]> {
+  const server = await startupMcp(options, signal)
   if (!server) return []
   const { name = "tools", endpoint, authorizationHeader } = server
   if (http) return [{ type: "http", name, url: endpoint, headers: [{ name: "Authorization", value: authorizationHeader }] }]

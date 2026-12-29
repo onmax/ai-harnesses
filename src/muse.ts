@@ -6,7 +6,7 @@
 import { realpath } from "node:fs/promises"
 import { toNamespacedPath } from "node:path"
 import { museTurn } from "./muse-turn.js"
-import { attachments, configure, inspectError, object, string, type Driver, type InspectOptions } from "./shared.js"
+import { attachments, configure, startupLifetime, startupMcp, inspectError, object, string, type Driver, type InspectOptions } from "./shared.js"
 import { stdioRpc, type StdioRpc } from "./stdio-rpc.js"
 
 function connect(options: InspectOptions, cwd?: string, unrestricted = false) {
@@ -63,11 +63,15 @@ export const nativeMuse: Driver = {
     const approvalMode = unrestricted ? "allowAll" : options.approvalPolicy === "never" ? "denyUnmatched" : "promptUnmatched"
     const rpc = connect(options, cwd, unrestricted)
     const files = attachments()
-    const close = async () => { await Promise.all([rpc.close(), files.close()]) }
+    const lifetime = startupLifetime(options, "Muse")
+    const close = async () => {
+      lifetime.close()
+      await Promise.all([rpc.close(), files.close()])
+    }
     options.onConnect({ close })
     try {
       const capabilities = await initialize(rpc)
-      const mcp = await options.mcp?.()
+      const mcp = await startupMcp(options, lifetime.signal)
       if (mcp && !(Array.isArray(capabilities) && capabilities.includes("sessionMcp"))) throw new Error("Muse did not grant sessionMcp")
       const config = mcp && { mcpServers: { [mcp.name ?? "tools"]: {
         transport: "streamableHttp", mode: "optional", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader },

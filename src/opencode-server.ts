@@ -47,6 +47,8 @@ export async function server(options: InspectOptions, cwd?: string, onConnect?: 
     await cli?.close()
   }
   try {
+    // A throwing callback can skip the readiness await while cleanup rejects it.
+    void cli?.url.catch(() => {})
     onConnect?.({ close })
     const url = (external || await cli!.url).replace(/\/+$/, "")
     async function request(path: string, method: string, body?: object, stream?: AbortSignal, cleanup = false) {

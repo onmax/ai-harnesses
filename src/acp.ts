@@ -74,7 +74,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
     }, timeout())
     if (init.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version. Update ${launch.name} to a version that supports ACP v1.`)
     return {
-      agent, init, close, startupError, auth: launch.auth, RequestError,
+      agent, init, close, startupError, signal: options.signal ? AbortSignal.any([options.signal, connection.signal]) : connection.signal, auth: launch.auth, RequestError,
       begin(options: OpenOptions, id: string) {
         if (connection.signal.aborted) throw new Error("ACP agent disconnected")
         if (current && !current.queue.done) throw new Error("An ACP turn is already running")
@@ -95,7 +95,7 @@ async function setup(profile: AcpProfile, options: OpenOptions, connection: Awai
   const { agent, init, auth, RequestError } = connection
   const caps = init.agentCapabilities
   const params = {
-    cwd: options.cwd, mcpServers: await mcpServers(options, caps?.mcpCapabilities?.http === true),
+    cwd: options.cwd, mcpServers: await mcpServers(options, connection.signal, caps?.mcpCapabilities?.http === true),
     additionalDirectories: options.skillRoots ? [...options.skillRoots] : undefined,
     _meta: profile === "fx" ? { fx: { profileMcpServers: true } } : undefined,
   }

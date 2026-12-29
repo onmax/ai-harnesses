@@ -96,7 +96,15 @@ export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspe
   }
 }
 
-export async function startupMcp(options: OpenOptions, signal: AbortSignal) {
+export function startupLifetime(options: Pick<OpenOptions, "signal">, name: string) {
+  const local = new AbortController()
+  return {
+    signal: options.signal ? AbortSignal.any([options.signal, local.signal]) : local.signal,
+    close: () => local.abort(new Error(name + " closed during startup")),
+  }
+}
+
+export async function startupMcp(options: Pick<OpenOptions, "mcp">, signal: AbortSignal) {
   signal.throwIfAborted()
   if (!options.mcp) return
   const stopped = Promise.withResolvers<never>()

@@ -6,7 +6,7 @@ import { createInterface } from "node:readline"
 import { claudeWindows } from "./usage-limits.js"
 import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
-import { attachments, startupMcp, configure, inspectError, invalidReply, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
+import { attachments, configure, startupLifetime, startupMcp, inspectError, invalidReply, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
 class MissingConversation extends Error {}
 
@@ -158,22 +158,21 @@ export const nativeClaudeCode: Driver = {
     ], cwd)
     let cli = launch()
     const files = attachments()
-    const lifetime = new AbortController()
-    const startup = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal
+    const lifetime = startupLifetime(options, "Claude Code")
     const close = async () => {
-      lifetime.abort(new Error("Claude Code closed during startup"))
+      lifetime.close()
       await Promise.all([cli.close(), files.close()])
     }
     try {
       options.onConnect({ close })
-      const mcp = await startupMcp(options, startup)
+      const mcp = await startupMcp(options, lifetime.signal)
       const server = mcp?.name ?? "tools"
       const mcpServers = mcp && { [server]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
       const initialize = () => cli.control({ subtype: "initialize", mcpServers })
       const init = await initialize().catch(async error => {
         if (!(error instanceof MissingConversation) || sessionId !== cursor) throw error
         await cli.close()
-        startup.throwIfAborted()
+        lifetime.signal.throwIfAborted()
         sessionId = crypto.randomUUID()
         cli = launch()
         return initialize()
@@ -182,7 +181,7 @@ export const nativeClaudeCode: Driver = {
         throw new Error("Claude Code did not apply the MCP servers, so its tools would be missing. Update Claude Code to 2.1.326 or newer (@anthropic-ai/claude-agent-sdk 0.3.326 or newer).")
       }
       const attachmentsDirectory = await files.path
-      startup.throwIfAborted()
+      lifetime.signal.throwIfAborted()
       const actual = string(init.session_id) ?? sessionId
       return {
         id: threadId, cwd, cursor: actual, resumed: cursor === actual, model, close,

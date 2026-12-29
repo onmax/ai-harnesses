@@ -4,7 +4,7 @@
  */
 import { createRequire } from "node:module"
 import { cursorTurn, type CursorRun, type SendOptions } from "./cursor-turn.js"
-import { attachments, startupMcp, configure, inspectError, missingDirectory, object, string, type Driver, type OpenOptions } from "./shared.js"
+import { attachments, configure, startupLifetime, startupMcp, inspectError, missingDirectory, object, string, type Driver, type OpenOptions } from "./shared.js"
 
 interface Store { dispose(): Promise<void> }
 interface Agent {
@@ -118,7 +118,8 @@ export const nativeCursor: Driver = {
     const apiKey = options.environment.CURSOR_API_KEY
     if (!apiKey) throw new Error("Set CURSOR_API_KEY")
     const { Agent, SqliteLocalAgentStore } = sdk()
-    const lease = await acquire(cwd, SqliteLocalAgentStore)
+    const pending = acquire(cwd, SqliteLocalAgentStore)
+    let lease: Awaited<typeof pending> | undefined
     const files = attachments()
     let agent: Agent | undefined
     let active: ReturnType<typeof cursorTurn> | undefined
@@ -128,22 +129,21 @@ export const nativeCursor: Driver = {
         // The caller awaits the same cleanup through close().
       })
     }
-    const lifetime = new AbortController()
-    const startup = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal
+    const lifetime = startupLifetime(options, "Cursor")
     const stopped = Promise.withResolvers<never>()
     let starting = false
     async function release() {
       try { if (typeof agent?.close === "function") agent.close() }
-      finally { await lease.release() }
+      finally {
+        if (lease) await lease.release()
+        else void pending.then(late => late.release()).catch(() => {})
+      }
     }
     function close() {
       signal?.removeEventListener("abort", onAbort)
-      lifetime.abort(new Error("Cursor closed during startup"))
+      lifetime.close()
       return closing ??= (async () => {
-        if (starting) {
-          stopped.reject(startup.reason)
-          return files.close()
-        }
+        if (starting) return files.close()
         try { await active?.interrupt() }
         finally { await Promise.all([files.close(), release()]) }
       })()
@@ -169,15 +169,19 @@ export const nativeCursor: Driver = {
         if (closing) await release()
       }
     }
+    const timer = setTimeout(() => stopped.reject(new Error("Cursor timed out during startup. Check your connection and CURSOR_API_KEY, then retry.")), 30_000)
     try {
       signal?.addEventListener("abort", onAbort, { once: true })
       options.onConnect({ close })
-      const mcp = await startupMcp(options, startup)
+      lifetime.signal.throwIfAborted()
+      lifetime.signal.addEventListener("abort", () => stopped.reject(lifetime.signal.reason), { once: true })
+      lease = await Promise.race([pending, stopped.promise])
+      const mcp = await Promise.race([startupMcp(options, lifetime.signal), stopped.promise])
       signal?.throwIfAborted()
       if (closing) throw new Error("Cursor closed during startup")
       const config = agentOptions(options, lease.store, apiKey, mcp)
-      const timer = setTimeout(() => stopped.reject(new Error("Cursor timed out during startup. Check your connection and CURSOR_API_KEY, then retry.")), 30_000)
-      const current = await Promise.race([connect(config), stopped.promise]).finally(() => clearTimeout(timer))
+      const current = await Promise.race([connect(config), stopped.promise])
+      clearTimeout(timer)
       const attachmentsDirectory = await files.path
       signal?.throwIfAborted()
       if (closing) throw new Error("Cursor closed during startup")
@@ -196,6 +200,7 @@ export const nativeCursor: Driver = {
       }
     }
     catch (error) {
+      clearTimeout(timer)
       await close()
       if (error instanceof Error && object(error).code === "ENOENT" && object(error).path === cwd) error.message = missingDirectory(cwd)
       throw error
