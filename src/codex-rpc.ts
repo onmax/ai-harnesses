@@ -67,9 +67,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
         if (!waiter) return
         if (frame.error) {
           const { code, message } = record(frame.error)
-          let reason = String(message)
-          if (code === -32601) reason = `${reason}. Update Codex to a version that supports this app-server method.`
-          else if (reason === "Not logged in") reason += ". Run codex login and retry."
+          const reason = code === -32601 ? `${message}. Update Codex to a version that supports this app-server method.` : String(message)
           waiter.reject(new Error(reason))
         }
         else waiter.resolve(record(frame.result ?? {}))

@@ -50,8 +50,7 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
           if (provider === "pi" && message.startsWith("No API key for ") && !message.includes("/login")) {
             message += ". Run pi and use /login for this provider."
           }
-          if (provider === "pi" && message.startsWith("Unknown command")) message += ". Update Pi to a version that supports RPC."
-          if (provider === "muse" && message === "Authentication required") message += ". Run muse in a terminal and sign in."
+          if (provider === "pi" && message.startsWith("Unknown command: ")) message += ". Update Pi to a version that supports RPC."
           request?.reject(new Error(message, { cause: error.data }))
         }
         else request?.resolve(object(provider === "pi" ? frame.data : frame.result))

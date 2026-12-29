@@ -41,15 +41,22 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
   const connection = app.connect(stream)
   const { agent } = connection
   let closed = false
-  function startupError(error: unknown) {
+  function startupError(error: unknown, init?: InitializeResponse) {
+    const name = init?.agentInfo?.title ?? init?.agentInfo?.name ?? launch.name
     if (error instanceof RequestError) {
-      if (error.code === -32000) error.message += `. Run ${launch.command} in a terminal and sign in, then retry.`
+      if (error.code === -32000) {
+        const method = init?.authMethods?.find(item => launch.auth ? item.id === launch.auth : !("type" in item))
+        const advice = method
+          ? `Sign in to ${name} with ${method.name}${method.description ? " — " + method.description : "."}`
+          : `Check the sign-in instructions for ${name} in this workspace.`
+        error.message += error.message.endsWith(".") ? " " + advice : ". " + advice
+      }
       if (error.code === -32800 && error.data instanceof DOMException && error.data.name === "TimeoutError") {
-        error.message = `${launch.command} timed out during startup. Check that the command supports the ACP v1 protocol.`
+        error.message = `${name} timed out during startup. Check that the configured command and arguments start an ACP v1 protocol server.`
       }
     }
     else if (error instanceof Error && error === connection.signal.reason && !closed && !options.signal?.aborted) {
-      error.message = `${launch.command} disconnected during ACP startup. Run ${launch.command} in a terminal to check for startup errors.`
+      error.message = `${name} disconnected during ACP startup. Check the configured command and arguments.`
     }
   }
   function close() {
@@ -65,7 +72,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
       clientCapabilities: { elicitation: { form: {} }, session: { notices: {} } },
       _meta: profile === "grok" ? { clientType: "extension" } : undefined,
     }, timeout())
-    if (init.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version. Update ${launch.command} to a version that supports ACP v1.`)
+    if (init.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version. Update ${launch.name} to a version that supports ACP v1.`)
     return {
       agent, init, close, startupError, auth: launch.auth, RequestError,
       begin(options: OpenOptions, id: string) {
@@ -211,7 +218,7 @@ function driver(profile: AcpProfile): Driver {
         }
       }
       catch (error) {
-        connection.startupError(error)
+        connection.startupError(error, init)
         await close()
         throw error
       }

@@ -1,5 +1,7 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { expect, test } from "vitest"
+import { expect, test, vi } from "vitest"
 import { acp, claudeCode, codex, gemini, muse, opencode, pi } from "../src/index.js"
 
 for (const [name, factory] of Object.entries({ codex, claudeCode, opencode, pi, muse, gemini })) {
@@ -24,18 +26,58 @@ function fake(program: string) {
   return { command: process.execPath, args: ["-e", program, "--"], environment: {} }
 }
 
-test("preserves ACP errors when explaining how to sign in", async () => {
-  const agent = gemini(fake(`
+function requiresAuth(init: object = {}) {
+  return `
     require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
       const { id, method } = JSON.parse(line)
-      const reply = method === "initialize" ? { result: { protocolVersion: 1, agentCapabilities: {} } }
+      const reply = method === "initialize" ? { result: { protocolVersion: 1, agentCapabilities: {}, ...${JSON.stringify(init)} } }
         : { error: { code: -32000, message: "Authentication required", data: { detail: "login" } } }
       console.log(JSON.stringify({ jsonrpc: "2.0", id, ...reply }))
     })
-  `))
+  `
+}
+
+test("preserves ACP errors when explaining how to sign in", async () => {
+  const agent = gemini(fake(requiresAuth({
+    authMethods: [{ id: "key", name: "API key", description: "Set EXAMPLE_KEY in the agent environment." }],
+  })))
   await expect(agent.open()).rejects.toMatchObject({
-    name: "RequestError", code: -32000, data: { detail: "login" }, message: expect.stringMatching(/sign in/i),
+    name: "RequestError", code: -32000, data: { detail: "login" }, message: expect.stringMatching(/sign in.*API key.*Set EXAMPLE_KEY/i),
   })
+})
+
+test.skipIf(process.platform === "win32")("names the ACP agent without suggesting login through npx or a protocol adapter", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "acp-test-"))
+  const environment = { PATH: dir, HOME: dir }
+  const install = (name: string, program: string) => writeFile(join(dir, name), `#!${process.execPath}\n${program}`, { mode: 0o700 })
+  try {
+    vi.stubGlobal("fetch", async () => Response.json({
+      agents: [{ id: "example", distribution: { npx: { package: "example@1.2.3" } } }],
+    }))
+    const registry = acp({ settings: { agentId: "example" }, environment })
+    await install("npx", requiresAuth())
+    await expect(registry.open()).rejects.toThrow("Authentication required. Check the sign-in instructions for example in this workspace.")
+    await install("npx", "process.exit(1)")
+    await expect(registry.open()).rejects.toThrow(/^example disconnected during ACP startup\. Check .*arguments\.$/)
+    await install("claude-agent-acp", requiresAuth())
+    await expect(acp({ command: "claude-agent-acp", environment }).open()).rejects.toThrow(
+      "Authentication required. Check the sign-in instructions for claude-agent-acp in this workspace.",
+    )
+  }
+  finally {
+    vi.unstubAllGlobals()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("explains a command rejected by Pi RPC", async () => {
+  const agent = pi(fake(`
+    process.stdin.once("data", line => {
+      const { id, type } = JSON.parse(line)
+      console.log(JSON.stringify({ id, type: "response", command: type, success: false, error: "Unknown command: " + type }))
+    })
+  `))
+  await expect(agent.open()).rejects.toThrow(/Unknown command: get_state.*Update Pi/)
 })
 
 test("explains an unsupported ACP version", async () => {
@@ -46,7 +88,11 @@ test("explains an unsupported ACP version", async () => {
   `)).open()).rejects.toThrow(/update.*ACP/i)
 })
 
-test.each(Object.entries({ gemini, claudeCode, muse, pi, opencode }))("%s explains early exit", async (_name, factory) => {
+test("gemini explains early exit with the configured launcher", async () => {
+  await expect(gemini(fake("process.exit(1)")).open()).rejects.toThrow(/^gemini disconnected during ACP startup\. Check .*arguments\.$/)
+})
+
+test.each(Object.entries({ claudeCode, muse, pi, opencode }))("%s explains early exit", async (_name, factory) => {
   await expect(factory(fake("process.exit(1)")).open()).rejects.toThrow(/run .*terminal/i)
 })
 
