@@ -117,3 +117,11 @@ test("explains an unsupported Claude Code flag without including stderr", async 
   const agent = claudeCode(fake(`process.stderr.write("private output: unknown option '--await-"); setTimeout(() => console.error("initialize'"), 25)`))
   await expect(agent.open()).rejects.toThrow(/^Claude Code does not support --await-initialize\. Update Claude Code and retry\.$/)
 })
+
+test("Claude launch failure interrupts a stalled MCP factory", async () => {
+  const agent = claudeCode({
+    command: "missing-" + crypto.randomUUID(),
+    mcp: () => new Promise<undefined>(() => {}),
+  })
+  await expect(agent.open()).rejects.toMatchObject({ code: "ENOENT", message: expect.stringMatching(/PATH/) })
+})

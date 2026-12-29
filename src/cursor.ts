@@ -175,6 +175,7 @@ export const nativeCursor: Driver = {
       options.onConnect({ close })
       lifetime.signal.throwIfAborted()
       lifetime.signal.addEventListener("abort", () => stopped.reject(lifetime.signal.reason), { once: true })
+      void files.path.catch(stopped.reject)
       lease = await Promise.race([pending, stopped.promise])
       const mcp = await Promise.race([startupMcp(options, lifetime.signal), stopped.promise])
       signal?.throwIfAborted()

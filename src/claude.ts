@@ -19,10 +19,12 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
   const { child } = process
   const requests = new Map<string, PromiseWithResolvers<Record<string, unknown>>>()
   let active: ReturnType<typeof claudeEvents> | undefined
+  const disconnected = new AbortController()
   let failure: Error | undefined
   function fail(error: Error) {
     if (failure) return
     failure = error
+    if (!(error instanceof MissingConversation)) disconnected.abort(error)
     for (const pending of requests.values()) pending.reject(error)
     active?.queue.fail(error)
   }
@@ -77,7 +79,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     }
   }
   return {
-    control,
+    control, disconnected: disconnected.signal,
     close() {
       if (!active) fail(new Error("Claude Code closed"))
       return process.close()
@@ -165,7 +167,7 @@ export const nativeClaudeCode: Driver = {
     }
     try {
       options.onConnect({ close })
-      const mcp = await startupMcp(options, lifetime.signal)
+      const mcp = await startupMcp(options, AbortSignal.any([lifetime.signal, cli.disconnected]))
       const server = mcp?.name ?? "tools"
       const mcpServers = mcp && { [server]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
       const initialize = () => cli.control({ subtype: "initialize", mcpServers })
