@@ -6,7 +6,7 @@
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { piTurn } from "./pi-turn.js"
-import { attachments, configure, inspectError, object, string, type Driver } from "./shared.js"
+import { attachments, configure, startupLifetime, startupMcp, inspectError, object, string, type Driver } from "./shared.js"
 import { stdioRpc, type StdioRpc } from "./stdio-rpc.js"
 
 const extension = `
@@ -51,9 +51,9 @@ export const nativePi: Driver = {
     const resume = string(options.cursor)
     const files = attachments()
     let connection: StdioRpc | undefined
-    let closed = false
+    const lifetime = startupLifetime(options, "Pi")
     async function close() {
-      closed = true
+      lifetime.close()
       await Promise.all([connection?.close(), files.close()])
     }
     options.onConnect({ close })
@@ -61,8 +61,8 @@ export const nativePi: Driver = {
       const attachmentsDirectory = await files.path
       const path = join(attachmentsDirectory, "harness.mjs")
       await writeFile(path, extension)
-      const mcp = await options.mcp?.()
-      if (closed) throw new Error("Pi closed during startup")
+      const mcp = await startupMcp(options, lifetime.signal)
+      lifetime.signal.throwIfAborted()
       const environment = {
         ...options.environment, AI_HARNESSES_PI_MODE: options.runtimeMode,
         AI_HARNESSES_PI_MCP: mcp && JSON.stringify(mcp),

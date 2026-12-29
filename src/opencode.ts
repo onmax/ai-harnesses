@@ -2,7 +2,7 @@
  * OpenCode stores sessions under their native IDs. Only a missing session
  * permits creation on resume. MCP registrations belong to private servers.
  */
-import { attachments, configure, inspectError, object, string, type Driver, type OpenOptions } from "./shared.js"
+import { attachments, startupMcp, configure, inspectError, object, string, type Driver, type OpenOptions } from "./shared.js"
 import { NotFound, server, type Server } from "./opencode-server.js"
 import { openCodeTurn } from "./opencode-turn.js"
 
@@ -26,7 +26,7 @@ function permissions(options: OpenOptions, v2: boolean, mcp?: string) {
 
 async function setup(api: Server, options: OpenOptions) {
   const { cwd, cursor } = options
-  const mcp = api.external ? undefined : await options.mcp?.()
+  const mcp = api.external ? undefined : await startupMcp(options, api.signal)
   const name = mcp && (mcp.name ?? "tools")
   if (mcp && name) {
     const config = { type: "remote", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader }, oauth: false }
@@ -82,7 +82,11 @@ export const nativeOpencode: Driver = {
   },
   async open(options) {
     const { cwd, threadId, signal } = options
-    const api = await server(options, cwd)
+    let stop: () => Promise<void>
+    const api = await server(options, cwd, connection => {
+      stop = connection.close
+      options.onConnect({ close: () => stop() })
+    })
     const files = attachments()
     let active: ReturnType<typeof openCodeTurn> | undefined
     let closing: Promise<void> | undefined
@@ -98,13 +102,15 @@ export const nativeOpencode: Driver = {
         finally { await Promise.all([files.close(), api.close()]) }
       })()
     }
-    options.onConnect({ close })
+    stop = close
     signal?.addEventListener("abort", onAbort, { once: true })
     try {
       const session = await setup(api, options)
+      const attachmentsDirectory = await files.path
+      api.signal.throwIfAborted()
       return {
         id: threadId, cwd, cursor: session.id, resumed: session.resumed, model: session.slug, close,
-        capabilities: { steer: api.v2 }, attachmentsDirectory: await files.path,
+        capabilities: { steer: api.v2 }, attachmentsDirectory,
         async start({ text, attachments }) {
           const images = (await files.images(attachments)).map(({ data, mimeType }, i) => ({
             name: attachments?.[i].name, mimeType, uri: "data:" + mimeType + ";base64," + data,

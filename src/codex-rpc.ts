@@ -3,9 +3,9 @@
  * Match replies by ID and keep notifications in wire order, including those
  * sent before a turn/start reply. Only the caller's environment reaches Codex.
  */
-import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
+import { invalidReply, spawnAgent } from "./shared.js"
 
 export interface CodexLaunch {
   command: string
@@ -33,7 +33,7 @@ export interface Message {
 
 export function connectCodex({ command, args, environment, signal }: CodexLaunch, cwd?: string) {
   signal?.throwIfAborted()
-  const child = spawn(command, ["app-server", ...args], { cwd, env: environment, windowsHide: true })
+  const child = spawnAgent(command, ["app-server", ...args], environment, cwd)
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()))
   const pending = new Map<number, { resolve(value: Record<string, unknown>): void, reject(error: Error): void }>()
   let sequence = 0
@@ -53,7 +53,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
   child.stdout.on("error", fail)
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   lines.on("error", fail)
-  lines.on("close", () => fail(new Error("Codex app-server disconnected")))
+  lines.on("close", () => fail(new Error(`Codex app-server disconnected. Run ${command} app-server in a terminal to check for startup errors.`)))
   lines.on("line", (line) => {
     if (failure) return
     try {
@@ -65,13 +65,17 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
       else if (typeof id === "number") {
         const waiter = pending.get(id)
         if (!waiter) return
-        if (frame.error) waiter.reject(new Error(String(record(frame.error).message)))
+        if (frame.error) {
+          const { code, message } = record(frame.error)
+          const reason = code === -32601 ? `${message}. Update Codex to a version that supports this app-server method.` : String(message)
+          waiter.reject(new Error(reason))
+        }
         else waiter.resolve(record(frame.result ?? {}))
         pending.delete(id)
       }
     }
     catch (error) {
-      fail(error instanceof Error ? error : new Error("Invalid Codex app-server frame"))
+      fail(invalidReply(error, "Codex app-server"))
     }
   })
   function send(frame: object) {
@@ -81,7 +85,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
   async function request(method: string, params: object) {
     if (method !== "turn/interrupt") signal?.throwIfAborted()
     const id = ++sequence
-    const timeout = setTimeout(() => fail(new Error(`Codex ${method} timed out`)), 30_000)
+    const timeout = setTimeout(() => fail(new Error(`Codex ${method} timed out. Run ${command} app-server in a terminal to check for startup errors.`)), 30_000)
     try {
       return await new Promise<Record<string, unknown>>((resolve, reject) => {
         pending.set(id, { resolve, reject })

@@ -3,6 +3,7 @@
  * environment is complete, including when a launcher forwards it over SSH.
  */
 import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -95,6 +96,29 @@ export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspe
   }
 }
 
+export function startupLifetime(options: Pick<OpenOptions, "signal">, name: string) {
+  const local = new AbortController()
+  return {
+    signal: options.signal ? AbortSignal.any([options.signal, local.signal]) : local.signal,
+    close: () => local.abort(new Error(name + " closed during startup")),
+  }
+}
+
+export async function startupMcp(options: Pick<OpenOptions, "mcp">, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!options.mcp) return
+  const stopped = Promise.withResolvers<never>()
+  const cancel = () => stopped.reject(signal.reason)
+  signal.addEventListener("abort", cancel, { once: true })
+  try {
+    return await Promise.race([stopped.promise, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return options.mcp?.()
+    })])
+  }
+  finally { signal.removeEventListener("abort", cancel) }
+}
+
 export function attachments() {
   const path = mkdtemp(join(tmpdir(), "harness-attachments-"))
   return {
@@ -114,10 +138,33 @@ export function attachments() {
   }
 }
 
+export function invalidReply(error: unknown, agent: string) {
+  if (!(error instanceof Error)) return new Error(`Invalid ${agent} frame`)
+  if (error instanceof SyntaxError) {
+    error.message = `${agent} returned invalid JSON. Check that the command supports the requested protocol and writes only JSON to stdout.`
+  }
+  return error
+}
+
+export function missingDirectory(cwd: string) {
+  return `Working directory "${cwd}" was not found. Create it or set cwd to an existing directory.`
+}
+
+export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
+  const child = spawn(command, args, { cwd, env, windowsHide: true })
+  child.once("error", error => {
+    if (object(error).code !== "ENOENT") return
+    error.message = cwd && !existsSync(cwd)
+      ? missingDirectory(cwd)
+      : `Could not find "${command}". Install it and add its directory to PATH, or pass its full path as command.`
+  })
+  return child
+}
+
 export function launchProcess(options: InspectOptions, command: string, args: string[], cwd?: string) {
   const { signal, environment } = options
   signal?.throwIfAborted()
-  const child = spawn(command, args, { cwd, env: environment, windowsHide: true })
+  const child = spawnAgent(command, args, environment, cwd)
   const finished = new Promise<void>(resolve => child.once("close", () => resolve()))
   const spawned = new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve)

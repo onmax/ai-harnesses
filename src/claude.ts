@@ -6,7 +6,7 @@ import { createInterface } from "node:readline"
 import { claudeWindows } from "./usage-limits.js"
 import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
-import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
+import { attachments, configure, startupLifetime, startupMcp, inspectError, invalidReply, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
 class MissingConversation extends Error {}
 
@@ -19,17 +19,28 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
   const { child } = process
   const requests = new Map<string, PromiseWithResolvers<Record<string, unknown>>>()
   let active: ReturnType<typeof claudeEvents> | undefined
+  const disconnected = new AbortController()
   let failure: Error | undefined
   function fail(error: Error) {
     if (failure) return
     failure = error
+    if (!(error instanceof MissingConversation)) disconnected.abort(error)
     for (const pending of requests.values()) pending.reject(error)
     active?.queue.fail(error)
   }
   void process.spawned.catch(fail)
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   lines.on("error", fail)
-  lines.on("close", () => fail(new Error("Claude Code disconnected")))
+  let tail = ""
+  child.stderr.on("data", chunk => {
+    if (active) return
+    const output = tail + chunk
+    tail = output.slice(-64)
+    if (/unknown option ['"]?--await-initialize/i.test(output)) {
+      fail(new Error("Claude Code does not support --await-initialize. Update Claude Code and retry."))
+    }
+  })
+  lines.on("close", () => fail(new Error(`Claude Code disconnected. Run ${command} in a terminal to check for startup errors.`)))
   lines.on("line", line => {
     try {
       const frame = object(JSON.parse(line))
@@ -44,7 +55,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
       else request?.resolve(object(result.response))
     }
     catch (error) {
-      fail(error instanceof Error ? error : new Error("Invalid Claude frame"))
+      fail(invalidReply(error, "Claude Code"))
     }
   })
   function send(frame: object) {
@@ -57,7 +68,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     const id = crypto.randomUUID()
     const result = Promise.withResolvers<Record<string, unknown>>()
     requests.set(id, result)
-    const timer = setTimeout(() => result.reject(new Error("Claude request timed out")), 30_000)
+    const timer = setTimeout(() => result.reject(new Error(`Claude request timed out. Run ${command} in a terminal to check that Claude Code starts.`)), 30_000)
     try {
       send({ type: "control_request", request_id: id, request })
       return await result.promise
@@ -68,7 +79,11 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     }
   }
   return {
-    control, close: process.close,
+    control, disconnected: disconnected.signal,
+    close() {
+      if (!active) fail(new Error("Claude Code closed"))
+      return process.close()
+    },
     start(sessionId: string, content: object[], unattended: boolean, mcp?: HarnessMcpServer) {
       if (active && !active.queue.done) throw new Error("A Claude turn is already running")
       const turn = active = claudeEvents(send, unattended, mcp)
@@ -145,16 +160,21 @@ export const nativeClaudeCode: Driver = {
     ], cwd)
     let cli = launch()
     const files = attachments()
-    const close = async () => { await Promise.all([cli.close(), files.close()]) }
-    options.onConnect({ close })
+    const lifetime = startupLifetime(options, "Claude Code")
+    const close = async () => {
+      lifetime.close()
+      await Promise.all([cli.close(), files.close()])
+    }
     try {
-      const mcp = await options.mcp?.()
+      options.onConnect({ close })
+      const mcp = await startupMcp(options, AbortSignal.any([lifetime.signal, cli.disconnected]))
       const server = mcp?.name ?? "tools"
       const mcpServers = mcp && { [server]: { type: "http", url: mcp.endpoint, headers: { Authorization: mcp.authorizationHeader } } }
       const initialize = () => cli.control({ subtype: "initialize", mcpServers })
       const init = await initialize().catch(async error => {
         if (!(error instanceof MissingConversation) || sessionId !== cursor) throw error
         await cli.close()
+        lifetime.signal.throwIfAborted()
         sessionId = crypto.randomUUID()
         cli = launch()
         return initialize()
@@ -162,10 +182,12 @@ export const nativeClaudeCode: Driver = {
       if (mcp && init.mcp_servers_applied !== true) {
         throw new Error("Claude Code did not apply the MCP servers, so its tools would be missing. Update Claude Code to 2.1.326 or newer (@anthropic-ai/claude-agent-sdk 0.3.326 or newer).")
       }
+      const attachmentsDirectory = await files.path
+      lifetime.signal.throwIfAborted()
       const actual = string(init.session_id) ?? sessionId
       return {
         id: threadId, cwd, cursor: actual, resumed: cursor === actual, model, close,
-        capabilities: { steer: true }, attachmentsDirectory: await files.path,
+        capabilities: { steer: true }, attachmentsDirectory,
         async start({ text, attachments }) {
           const images = await files.images(attachments, "application/pdf")
           return cli.start(actual, [

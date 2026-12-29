@@ -240,7 +240,7 @@ test("parses SSE frames when CRLF pairs split across stream chunks", async () =>
     },
   })
   const turn = openCodeTurn(
-    { v2: false, external: undefined, prefix: "", subscribe: async () => stream, json: async () => ({}), close: async () => {} },
+    { signal: new AbortController().signal, v2: false, external: undefined, prefix: "", subscribe: async () => stream, json: async () => ({}), close: async () => {} },
     "s1", undefined, "hi", [], true,
   )
   expect(await collect(turn.events)).toMatchObject([

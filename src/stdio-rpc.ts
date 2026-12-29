@@ -4,7 +4,7 @@
  * A lost reply leaves command ownership uncertain, so close on timeout.
  */
 import { createInterface } from "node:readline"
-import { launchProcess, object, string, type EventQueue, type InspectOptions } from "./shared.js"
+import { invalidReply, launchProcess, object, string, type EventQueue, type InspectOptions } from "./shared.js"
 
 export type Frame = Record<string, unknown>
 
@@ -30,7 +30,7 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
   void process.spawned.catch(fail)
   const lines = createInterface({ input: process.child.stdout, crlfDelay: Infinity })
   lines.on("error", fail)
-  lines.on("close", () => fail(new Error(`${provider} disconnected`)))
+  lines.on("close", () => fail(new Error(`${provider} disconnected. Run ${command} in a terminal to check for startup errors.`)))
   lines.on("line", line => {
     if (failure || !line.trim()) return
     try {
@@ -46,7 +46,12 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
         const request = pending.get(id)
         if (frame.success === false || frame.error) {
           const error = object(frame.error)
-          request?.reject(new Error(string(error.message) ?? string(frame.error) ?? `${provider} rejected request`, { cause: error.data }))
+          let message = string(error.message) ?? string(frame.error) ?? `${provider} rejected request`
+          if (provider === "pi" && message.startsWith("No API key for ") && !message.includes("/login")) {
+            message += ". Run pi and use /login for this provider."
+          }
+          if (provider === "pi" && message.startsWith("Unknown command: ")) message += ". Update Pi to a version that supports RPC."
+          request?.reject(new Error(message, { cause: error.data }))
         }
         else request?.resolve(object(provider === "pi" ? frame.data : frame.result))
       }
@@ -57,7 +62,7 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
     }
     catch (error) {
       if (provider === "pi" && error instanceof SyntaxError) return
-      fail(error instanceof Error ? error : new Error(`Invalid ${provider} frame`))
+      fail(invalidReply(error, provider))
     }
   })
   return {
@@ -70,7 +75,7 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
     async request(method: string, params: object = {}) {
       const id = provider === "pi" ? String(++sequence) : ++sequence
       const result = Promise.withResolvers<Frame>()
-      const timer = setTimeout(() => fail(new Error(`${provider} ${method} timed out`)), 30_000)
+      const timer = setTimeout(() => fail(new Error(`${provider} ${method} timed out. Check that ${command} supports the ${provider === "pi" ? "Pi RPC" : "Muse MSP"} protocol.`)), 30_000)
       try {
         send(provider === "pi" ? { id, type: method, ...params } : { id, jsonrpc: "2.0", method, params })
         pending.set(id, result)

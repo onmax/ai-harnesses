@@ -181,3 +181,100 @@ test("waits for an in-flight workspace store dispose before reopening the same w
   }
   expect(open).toHaveBeenCalledTimes(2)
 })
+
+test("explains how to install the missing SDK when opening a session", async () => {
+  const { harness } = fixture()
+  load.mockImplementation(() => { throw Object.assign(new Error("Cannot find module '@cursor/sdk'"), { code: "MODULE_NOT_FOUND" }) })
+  await expect(harness.open()).rejects.toMatchObject({ code: "MODULE_NOT_FOUND", message: expect.stringMatching(/install @cursor\/sdk/i) })
+})
+
+test("closing during startup prevents Cursor from creating an agent", async () => {
+  const { create, store } = fixture()
+  const agent = cursor({ environment: { CURSOR_API_KEY: "fixture" }, onConnect(connection) { void connection.close() } })
+  await expect(agent.open()).rejects.toThrow(/closed/i)
+  expect(create).not.toHaveBeenCalled()
+  expect(store.dispose).toHaveBeenCalledOnce()
+})
+
+test("rejects an invalid SDK agent before returning a session", async () => {
+  const { harness, create, close, send, store } = fixture()
+  create.mockResolvedValueOnce({ agentId: "", send, close })
+  await expect(harness.open()).rejects.toThrow(/invalid.*update/i)
+  expect(close).toHaveBeenCalledOnce()
+  expect(store.dispose).toHaveBeenCalledOnce()
+})
+
+test("times out without disposing the store under a pending SDK call", async () => {
+  const { harness, create, close, send, store } = fixture()
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof create>>>()
+  create.mockReturnValueOnce(pending.promise)
+  vi.useFakeTimers()
+  try {
+    const opening = expect(harness.open()).rejects.toThrow(/timed out.*check/i)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await opening
+    expect(store.dispose).not.toHaveBeenCalled()
+    pending.resolve({ agentId: "late", send, close })
+    await vi.waitFor(() => expect(store.dispose).toHaveBeenCalledOnce())
+    expect(close).toHaveBeenCalledOnce()
+  }
+  finally { vi.useRealTimers() }
+})
+
+test("explains how to restore the SQLite export and a missing workspace", async () => {
+  const { harness, create } = fixture()
+  create.mockRejectedValueOnce(Object.assign(new Error("stat failed"), { code: "ENOENT", path: process.cwd() }))
+  await expect(harness.open()).rejects.toMatchObject({ code: "ENOENT", message: expect.stringMatching(/working directory.*create/i) })
+  load.mockImplementationOnce(() => ({})).mockImplementationOnce(() => {
+    throw Object.assign(new Error("Package subpath './sqlite' is not defined by exports"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" })
+  })
+  await expect(harness.open()).rejects.toMatchObject({ code: "ERR_PACKAGE_PATH_NOT_EXPORTED", message: expect.stringMatching(/update @cursor\/sdk/i) })
+})
+
+test("does not create another agent when a cancelled resume reports a missing agent", async () => {
+  const { resume, create, store } = fixture()
+  const controller = new AbortController()
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof resume>>>()
+  resume.mockReturnValueOnce(pending.promise)
+  const opening = cursor({ environment: { CURSOR_API_KEY: "fixture" }, signal: controller.signal }).open("old")
+  await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce())
+  controller.abort()
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" })
+  pending.reject(Object.assign(new Error("missing"), { name: "AgentNotFoundError" }))
+  await vi.waitFor(() => expect(store.dispose).toHaveBeenCalledOnce())
+  expect(create).not.toHaveBeenCalled()
+})
+
+test("closing Cursor interrupts a pending MCP factory", async () => {
+  const { create, store } = fixture()
+  const pending = Promise.withResolvers<undefined>()
+  let close!: () => Promise<void>
+  const agent = cursor({
+    environment: { CURSOR_API_KEY: "fixture" },
+    onConnect(connection) { close = connection.close },
+    mcp() {
+      void close()
+      return pending.promise
+    },
+  })
+  const timer = setTimeout(() => pending.reject(new Error("MCP still pending")), 500)
+  try {
+    await expect(agent.open()).rejects.toThrow(/closed/i)
+    expect(create).not.toHaveBeenCalled()
+    expect(store.dispose).toHaveBeenCalledOnce()
+  }
+  finally { clearTimeout(timer) }
+})
+
+test("aborting a pending Cursor store open releases the late lease", async () => {
+  const { open, store, create } = fixture()
+  const pending = Promise.withResolvers<typeof store>()
+  open.mockReturnValueOnce(pending.promise)
+  const controller = new AbortController()
+  const opening = cursor({ environment: { CURSOR_API_KEY: "fixture" }, signal: controller.signal }).open()
+  controller.abort()
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" })
+  pending.resolve(store)
+  await vi.waitFor(() => expect(store.dispose).toHaveBeenCalledOnce())
+  expect(create).not.toHaveBeenCalled()
+})

@@ -17,7 +17,7 @@ export async function acpLaunch(profile: AcpProfile, options: InspectOptions, fu
   const method = string(settings.authMethodId)
   const args = [...options.args ?? []]
   function local(binary: string, flags: string[], auth = method) {
-    return { command: command ?? binary, environment, args: [...args, ...flags], auth }
+    return { name: profile === "acp" ? binary : profile, command: command ?? binary, environment, args: [...args, ...flags], auth }
   }
   switch (profile) {
     case "kiro": return local("kiro-cli", ["acp", "--agent-engine=v3", "--auth-method=cli"])
@@ -44,11 +44,11 @@ export async function acpLaunch(profile: AcpProfile, options: InspectOptions, fu
     }
     case "acp":
       if (settings.source === "local" || !settings.agentId) {
-        if (!command) throw new Error("An ACP command or registry agent ID is required")
+        if (!command) throw new Error("Pass command to acp() or set settings.agentId to a trusted ACP registry ID.")
         return local(command, Array.isArray(settings.commandArgs) ? settings.commandArgs.map(String) : [])
       }
   }
   const id = profile === "gemini" ? profile : profile === "kimi" ? "kimi-code" : String(settings.agentId)
   const resolved = await registryLaunch(id, options)
-  return { ...resolved, auth: method, args: [...args, ...resolved.args] }
+  return { ...resolved, name: id, auth: method, args: [...args, ...resolved.args] }
 }

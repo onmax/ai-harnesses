@@ -4,7 +4,7 @@
  * OpenCode 1 can reset the probe socket after returning HTML for /api/info.
  */
 import { createInterface } from "node:readline"
-import { launchProcess, object, string, type InspectOptions } from "./shared.js"
+import { launchProcess, object, string, type InspectOptions, type OpenOptions } from "./shared.js"
 
 function serve(options: InspectOptions, password: string, cwd?: string) {
   const command = options.command ?? string(options.settings.binaryPath) ?? "opencode"
@@ -13,7 +13,7 @@ function serve(options: InspectOptions, password: string, cwd?: string) {
     ...options.args ?? [], "serve", "--hostname=127.0.0.1", "--port=0",
   ], cwd)
   const ready = Promise.withResolvers<string>()
-  const timer = setTimeout(() => ready.reject(new Error("OpenCode did not start")), 30_000)
+  const timer = setTimeout(() => ready.reject(new Error(`OpenCode did not start within 30 seconds. Run ${command} serve in a terminal to check for startup errors.`)), 30_000)
   for (const input of [cli.child.stdout, cli.child.stderr]) {
     const lines = createInterface({ input, crlfDelay: Infinity })
     lines.on("error", ready.reject)
@@ -22,14 +22,14 @@ function serve(options: InspectOptions, password: string, cwd?: string) {
       if (match) ready.resolve(match[1])
     })
   }
-  cli.child.once("close", () => ready.reject(new Error("OpenCode exited before startup")))
+  cli.child.once("close", () => ready.reject(new Error(`OpenCode exited before startup. Run ${command} serve in a terminal to check for startup errors.`)))
   void cli.spawned.catch(ready.reject)
   return { close: cli.close, url: ready.promise.finally(() => clearTimeout(timer)) }
 }
 
 export class NotFound extends Error {}
 
-export async function server(options: InspectOptions, cwd?: string) {
+export async function server(options: InspectOptions, cwd?: string, onConnect?: OpenOptions["onConnect"]) {
   options.signal?.throwIfAborted()
   const external = string(options.settings.serverUrl)?.trim()
   const password = string(options.settings.serverPassword) ?? (external ? undefined :
@@ -47,6 +47,9 @@ export async function server(options: InspectOptions, cwd?: string) {
     await cli?.close()
   }
   try {
+    // A throwing callback can skip the readiness await while cleanup rejects it.
+    void cli?.url.catch(() => {})
+    onConnect?.({ close })
     const url = (external || await cli!.url).replace(/\/+$/, "")
     async function request(path: string, method: string, body?: object, stream?: AbortSignal, cleanup = false) {
       const target = new URL(url + path)
@@ -65,6 +68,10 @@ export async function server(options: InspectOptions, cwd?: string) {
         })
         if (!response.ok) {
           await response.body?.cancel()
+          if (response.status === 401) {
+            const hint = external ? "Check settings.serverPassword for this server." : "Check the username and password used by opencode serve."
+            throw new Error("OpenCode authentication failed (HTTP 401). " + hint)
+          }
           if (response.status === 404) throw new NotFound("OpenCode resource not found")
           throw new Error("OpenCode returned HTTP " + response.status)
         }
@@ -90,7 +97,7 @@ export async function server(options: InspectOptions, cwd?: string) {
     if (!v2 && (await json("/global/health")).healthy !== true) throw new Error("OpenCode is not ready")
     const prefix = v2 ? "/api" : ""
     return {
-      close, v2, external, prefix, json,
+      close, signal, v2, external, prefix, json,
       async subscribe(cancel: AbortSignal) {
         const response = await request(prefix + "/event", "GET", undefined, cancel)
         if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -102,7 +109,11 @@ export async function server(options: InspectOptions, cwd?: string) {
     }
   }
   catch (error) {
+    const closed = lifetime.signal.aborted
     await close()
+    if (closed) throw new Error("OpenCode closed during startup")
+    if (error instanceof NotFound) error.message = "OpenCode health endpoint not found. Check the server URL or update OpenCode to a supported version."
+    if (error instanceof SyntaxError) error.message = "OpenCode returned invalid JSON. Check the server URL and OpenCode version."
     throw error
   }
 }

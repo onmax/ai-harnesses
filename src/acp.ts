@@ -40,7 +40,27 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
   const stream = ndJsonStream(Writable.toWeb(process.child.stdin), Readable.toWeb(process.child.stdout) as ReadableStream<Uint8Array>)
   const connection = app.connect(stream)
   const { agent } = connection
+  let closed = false
+  function startupError(error: unknown, init?: InitializeResponse) {
+    const name = init?.agentInfo?.title ?? init?.agentInfo?.name ?? launch.name
+    if (error instanceof RequestError) {
+      if (error.code === -32000) {
+        const method = init?.authMethods?.find(item => launch.auth ? item.id === launch.auth : !("type" in item))
+        const advice = method
+          ? `Sign in to ${name} with ${method.name}${method.description ? " — " + method.description : "."}`
+          : `Check the sign-in instructions for ${name} in this workspace.`
+        error.message += error.message.endsWith(".") ? " " + advice : ". " + advice
+      }
+      if (error.code === -32800 && error.data instanceof DOMException && error.data.name === "TimeoutError") {
+        error.message = `${name} timed out during startup. Check that the configured command and arguments start an ACP v1 protocol server.`
+      }
+    }
+    else if (error instanceof Error && error === connection.signal.reason && !closed && !options.signal?.aborted) {
+      error.message = `${name} disconnected during ACP startup. Check the configured command and arguments.`
+    }
+  }
   function close() {
+    closed = true
     connection.close()
     return process.close()
   }
@@ -52,9 +72,9 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
       clientCapabilities: { elicitation: { form: {} }, session: { notices: {} } },
       _meta: profile === "grok" ? { clientType: "extension" } : undefined,
     }, timeout())
-    if (init.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version")
+    if (init.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version. Update ${launch.name} to a version that supports ACP v1.`)
     return {
-      agent, init, close, auth: launch.auth, RequestError,
+      agent, init, close, startupError, signal: options.signal ? AbortSignal.any([options.signal, connection.signal]) : connection.signal, auth: launch.auth, RequestError,
       begin(options: OpenOptions, id: string) {
         if (connection.signal.aborted) throw new Error("ACP agent disconnected")
         if (current && !current.queue.done) throw new Error("An ACP turn is already running")
@@ -65,6 +85,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
     }
   }
   catch (error) {
+    startupError(error)
     await close()
     throw error
   }
@@ -74,7 +95,7 @@ async function setup(profile: AcpProfile, options: OpenOptions, connection: Awai
   const { agent, init, auth, RequestError } = connection
   const caps = init.agentCapabilities
   const params = {
-    cwd: options.cwd, mcpServers: await mcpServers(options, caps?.mcpCapabilities?.http === true),
+    cwd: options.cwd, mcpServers: await mcpServers(options, connection.signal, caps?.mcpCapabilities?.http === true),
     additionalDirectories: options.skillRoots ? [...options.skillRoots] : undefined,
     _meta: profile === "fx" ? { fx: { profileMcpServers: true } } : undefined,
   }
@@ -197,6 +218,7 @@ function driver(profile: AcpProfile): Driver {
         }
       }
       catch (error) {
+        connection.startupError(error, init)
         await close()
         throw error
       }

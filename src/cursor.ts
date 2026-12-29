@@ -4,7 +4,7 @@
  */
 import { createRequire } from "node:module"
 import { cursorTurn, type CursorRun, type SendOptions } from "./cursor-turn.js"
-import { attachments, configure, inspectError, object, string, type Driver, type OpenOptions } from "./shared.js"
+import { attachments, configure, startupLifetime, startupMcp, inspectError, missingDirectory, object, string, type Driver, type OpenOptions } from "./shared.js"
 
 interface Store { dispose(): Promise<void> }
 interface Agent {
@@ -25,9 +25,18 @@ interface Sdk {
 
 function sdk() {
   const load = createRequire(import.meta.url)
-  const { Agent, Cursor }: Sdk = load("@cursor/sdk")
-  const { SqliteLocalAgentStore }: { SqliteLocalAgentStore: { open(options: { workspaceRef: string }): Promise<Store> } } = load("@cursor/sdk/sqlite")
-  return { Agent, Cursor, SqliteLocalAgentStore }
+  try {
+    const { Agent, Cursor }: Sdk = load("@cursor/sdk")
+    const { SqliteLocalAgentStore }: { SqliteLocalAgentStore: { open(options: { workspaceRef: string }): Promise<Store> } } = load("@cursor/sdk/sqlite")
+    return { Agent, Cursor, SqliteLocalAgentStore }
+  }
+  catch (error) {
+    if (error instanceof Error) {
+      if (object(error).code === "MODULE_NOT_FOUND") error.message = "Install @cursor/sdk"
+      if (object(error).code === "ERR_PACKAGE_PATH_NOT_EXPORTED") error.message = "The Cursor SDK lacks SQLite support. Update @cursor/sdk to a version with the sqlite export."
+    }
+    throw error
+  }
 }
 
 const stores = new Map<string, { store: Promise<Store>, users: number }>()
@@ -98,7 +107,7 @@ export const nativeCursor: Driver = {
     }
     catch (error) {
       const result = inspectError(error, options.signal)
-      if (object(error).code === "MODULE_NOT_FOUND") return { ...result, installed: false, message: "Install @cursor/sdk" }
+      if (object(error).code === "MODULE_NOT_FOUND") return { ...result, installed: false }
       if (error instanceof Error && error.name === "AuthenticationError") return { ...result, auth: { status: "unauthenticated" } }
       return result
     }
@@ -109,7 +118,8 @@ export const nativeCursor: Driver = {
     const apiKey = options.environment.CURSOR_API_KEY
     if (!apiKey) throw new Error("Set CURSOR_API_KEY")
     const { Agent, SqliteLocalAgentStore } = sdk()
-    const lease = await acquire(cwd, SqliteLocalAgentStore)
+    const pending = acquire(cwd, SqliteLocalAgentStore)
+    let lease: Awaited<typeof pending> | undefined
     const files = attachments()
     let agent: Agent | undefined
     let active: ReturnType<typeof cursorTurn> | undefined
@@ -119,34 +129,66 @@ export const nativeCursor: Driver = {
         // The caller awaits the same cleanup through close().
       })
     }
+    const lifetime = startupLifetime(options, "Cursor")
+    const stopped = Promise.withResolvers<never>()
+    let starting = false
+    async function release() {
+      try { if (typeof agent?.close === "function") agent.close() }
+      finally {
+        if (lease) await lease.release()
+        else void pending.then(late => late.release()).catch(() => {})
+      }
+    }
     function close() {
       signal?.removeEventListener("abort", onAbort)
+      lifetime.close()
       return closing ??= (async () => {
+        if (starting) return files.close()
         try { await active?.interrupt() }
-        finally {
-          try { agent?.close() }
-          finally { await Promise.all([files.close(), lease.release()]) }
-        }
+        finally { await Promise.all([files.close(), release()]) }
       })()
     }
-    try {
-      const mcp = await options.mcp?.()
-      const config = agentOptions(options, lease.store, apiKey, mcp)
-      signal?.throwIfAborted()
-      if (typeof cursor === "string" && cursor) {
-        try { agent = await Agent.resume(cursor, config) }
-        catch (error) {
-          if (!(error instanceof Error && error.name === "AgentNotFoundError")) throw error
+    async function connect(config: ReturnType<typeof agentOptions>) {
+      starting = true
+      try {
+        if (typeof cursor === "string" && cursor) {
+          try { agent = await Agent.resume(cursor, config) }
+          catch (error) {
+            if (closing || !(error instanceof Error && error.name === "AgentNotFoundError")) throw error
+          }
         }
+        agent ??= await Agent.create(config)
+        if (!agent?.agentId || typeof agent.send !== "function" || typeof agent.close !== "function") {
+          throw new TypeError("Cursor returned an invalid agent. Update @cursor/sdk and retry.")
+        }
+        return agent
       }
-      agent ??= await Agent.create(config)
-      const current = agent
-      signal?.throwIfAborted()
-      options.onConnect({ close })
+      finally {
+        starting = false
+        // The SDK cannot cancel create or resume. Keep its store alive until it settles.
+        if (closing) await release()
+      }
+    }
+    const timer = setTimeout(() => stopped.reject(new Error("Cursor timed out during startup. Check your connection and CURSOR_API_KEY, then retry.")), 30_000)
+    try {
       signal?.addEventListener("abort", onAbort, { once: true })
+      options.onConnect({ close })
+      lifetime.signal.throwIfAborted()
+      lifetime.signal.addEventListener("abort", () => stopped.reject(lifetime.signal.reason), { once: true })
+      void files.path.catch(stopped.reject)
+      lease = await Promise.race([pending, stopped.promise])
+      const mcp = await Promise.race([startupMcp(options, lifetime.signal), stopped.promise])
+      signal?.throwIfAborted()
+      if (closing) throw new Error("Cursor closed during startup")
+      const config = agentOptions(options, lease.store, apiKey, mcp)
+      const current = await Promise.race([connect(config), stopped.promise])
+      clearTimeout(timer)
+      const attachmentsDirectory = await files.path
+      signal?.throwIfAborted()
+      if (closing) throw new Error("Cursor closed during startup")
       return {
         id: threadId, cwd, cursor: current.agentId, resumed: current.agentId === cursor,
-        model: options.model ?? string(options.settings.model), close, capabilities: { steer: true }, attachmentsDirectory: await files.path,
+        model: options.model ?? string(options.settings.model), close, capabilities: { steer: true }, attachmentsDirectory,
         async start({ text, attachments }) {
           const images = await files.images(attachments)
           signal?.throwIfAborted()
@@ -159,7 +201,9 @@ export const nativeCursor: Driver = {
       }
     }
     catch (error) {
+      clearTimeout(timer)
       await close()
+      if (error instanceof Error && object(error).code === "ENOENT" && object(error).path === cwd) error.message = missingDirectory(cwd)
       throw error
     }
   },
