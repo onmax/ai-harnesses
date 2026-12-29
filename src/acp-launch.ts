@@ -44,7 +44,7 @@ export async function acpLaunch(profile: AcpProfile, options: InspectOptions, fu
     }
     case "acp":
       if (settings.source === "local" || !settings.agentId) {
-        if (!command) throw new Error("An ACP command or registry agent ID is required")
+        if (!command) throw new Error("Pass command to acp() or set settings.agentId to a trusted ACP registry ID.")
         return local(command, Array.isArray(settings.commandArgs) ? settings.commandArgs.map(String) : [])
       }
   }

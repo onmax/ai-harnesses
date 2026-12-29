@@ -82,7 +82,11 @@ export const nativeOpencode: Driver = {
   },
   async open(options) {
     const { cwd, threadId, signal } = options
-    const api = await server(options, cwd)
+    let stop: () => Promise<void>
+    const api = await server(options, cwd, connection => {
+      stop = connection.close
+      options.onConnect({ close: () => stop() })
+    })
     const files = attachments()
     let active: ReturnType<typeof openCodeTurn> | undefined
     let closing: Promise<void> | undefined
@@ -98,7 +102,7 @@ export const nativeOpencode: Driver = {
         finally { await Promise.all([files.close(), api.close()]) }
       })()
     }
-    options.onConnect({ close })
+    stop = close
     signal?.addEventListener("abort", onAbort, { once: true })
     try {
       const session = await setup(api, options)

@@ -22,7 +22,7 @@ async function initialize(rpc: StdioRpc, inspect = false) {
     capabilities: { requestedCapabilities: inspect ? [] : ["sessionMcp"] },
   })
   const schema = object(result.schema)
-  if (schema.version !== 1 || !string(schema.fingerprint)) throw new Error("Unsupported Muse MSP schema")
+  if (schema.version !== 1 || !string(schema.fingerprint)) throw new Error("Unsupported Muse MSP schema. Update Muse to a version that supports MSP v1.")
   rpc.send({ jsonrpc: "2.0", method: "initialized" })
   return result.grantedCapabilities
 }

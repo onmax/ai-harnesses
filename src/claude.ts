@@ -6,7 +6,7 @@ import { createInterface } from "node:readline"
 import { claudeWindows } from "./usage-limits.js"
 import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
-import { attachments, configure, inspectError, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
+import { attachments, configure, inspectError, invalidReply, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
 class MissingConversation extends Error {}
 
@@ -29,7 +29,12 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
   void process.spawned.catch(fail)
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   lines.on("error", fail)
-  lines.on("close", () => fail(new Error("Claude Code disconnected")))
+  child.stderr.on("data", chunk => {
+    if (!active && /unknown option ['"]?--await-initialize/i.test(chunk)) {
+      fail(new Error("Claude Code does not support --await-initialize. Update Claude Code and retry."))
+    }
+  })
+  lines.on("close", () => fail(new Error(`Claude Code disconnected. Run ${command} in a terminal to check for startup errors.`)))
   lines.on("line", line => {
     try {
       const frame = object(JSON.parse(line))
@@ -44,7 +49,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
       else request?.resolve(object(result.response))
     }
     catch (error) {
-      fail(error instanceof Error ? error : new Error("Invalid Claude frame"))
+      fail(invalidReply(error, "Claude Code"))
     }
   })
   function send(frame: object) {
@@ -57,7 +62,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     const id = crypto.randomUUID()
     const result = Promise.withResolvers<Record<string, unknown>>()
     requests.set(id, result)
-    const timer = setTimeout(() => result.reject(new Error("Claude request timed out")), 30_000)
+    const timer = setTimeout(() => result.reject(new Error(`Claude request timed out. Run ${command} in a terminal to check that Claude Code starts.`)), 30_000)
     try {
       send({ type: "control_request", request_id: id, request })
       return await result.promise
@@ -68,7 +73,11 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     }
   }
   return {
-    control, close: process.close,
+    control,
+    close() {
+      if (!active) fail(new Error("Claude Code closed"))
+      return process.close()
+    },
     start(sessionId: string, content: object[], unattended: boolean, mcp?: HarnessMcpServer) {
       if (active && !active.queue.done) throw new Error("A Claude turn is already running")
       const turn = active = claudeEvents(send, unattended, mcp)

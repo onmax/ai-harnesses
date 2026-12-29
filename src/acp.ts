@@ -40,7 +40,20 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
   const stream = ndJsonStream(Writable.toWeb(process.child.stdin), Readable.toWeb(process.child.stdout) as ReadableStream<Uint8Array>)
   const connection = app.connect(stream)
   const { agent } = connection
+  let closed = false
+  function startupError(error: unknown) {
+    if (error instanceof RequestError) {
+      if (error.code === -32000) error.message += `. Run ${launch.command} in a terminal and sign in, then retry.`
+      if (error.code === -32800 && error.data instanceof DOMException && error.data.name === "TimeoutError") {
+        error.message = `${launch.command} timed out during startup. Check that the command supports the ACP v1 protocol.`
+      }
+    }
+    else if (error instanceof Error && error === connection.signal.reason && !closed && !options.signal?.aborted) {
+      error.message = `${launch.command} disconnected during ACP startup. Run ${launch.command} in a terminal to check for startup errors.`
+    }
+  }
   function close() {
+    closed = true
     connection.close()
     return process.close()
   }
@@ -52,9 +65,9 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
       clientCapabilities: { elicitation: { form: {} }, session: { notices: {} } },
       _meta: profile === "grok" ? { clientType: "extension" } : undefined,
     }, timeout())
-    if (init.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version")
+    if (init.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version. Update ${launch.command} to a version that supports ACP v1.`)
     return {
-      agent, init, close, auth: launch.auth, RequestError,
+      agent, init, close, startupError, auth: launch.auth, RequestError,
       begin(options: OpenOptions, id: string) {
         if (connection.signal.aborted) throw new Error("ACP agent disconnected")
         if (current && !current.queue.done) throw new Error("An ACP turn is already running")
@@ -65,6 +78,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
     }
   }
   catch (error) {
+    startupError(error)
     await close()
     throw error
   }
@@ -197,6 +211,7 @@ function driver(profile: AcpProfile): Driver {
         }
       }
       catch (error) {
+        connection.startupError(error)
         await close()
         throw error
       }
