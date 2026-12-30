@@ -82,7 +82,7 @@ export async function server(options: InspectOptions, cwd?: string, onConnect?: 
     async function json(path: string, body?: object, method = body ? "POST" : "GET", cleanup = false) {
       const response = await request(path, method, body, undefined, cleanup)
       if (response.status === 204) return {}
-      if (path === "/api/info" && !response.headers.get("content-type")?.includes("application/json")) {
+      if (cleanup || path === "/api/info" && !response.headers.get("content-type")?.includes("application/json")) {
         await response.body?.cancel()
         return {}
       }
