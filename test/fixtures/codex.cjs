@@ -38,6 +38,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "thread/start":
       return reply({ thread: { id: threadId } })
     case "turn/start": {
+      if (process.env.SCENARIO === "partial") {
+        reply({ turn: { id: turnId } })
+        const item = { type: "agentMessage", id: "a", phase: "final_answer", text: "Ready 🌿" }
+        event("item/agentMessage/delta", { itemId: item.id, delta: "Re" })
+        event("item/agentMessage/delta", { itemId: item.id, delta: "ady" })
+        event("item/completed", { item })
+        event("item/completed", { item })
+        return complete("completed")
+      }
       event("turn/completed", { turn: { id: "stale", status: "completed" }, turnId: "stale" })
       event("item/agentMessage/delta", { threadId: "other", itemId: "other", delta: "unrelated" })
       const item = { type: "agentMessage", id: "a", phase: "commentary" }

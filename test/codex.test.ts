@@ -2,6 +2,7 @@ import { access, copyFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlin
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it } from "vitest"
+import { collect } from "./fixtures/events.js"
 import { codex, getHarness, nativeCodex } from "../src/index.ts"
 
 const cleanup: Array<() => Promise<void>> = []
@@ -251,4 +252,16 @@ test("reports context compaction once", async () => {
   const events = []
   for await (const event of turn.events) if (event.type === "data") events.push(event)
   expect(events).toEqual([{ type: "data", id: "compaction", kind: "context-compaction", value: {} }])
+})
+
+test("emits the missing suffix of a completed Codex message once", async () => {
+  const { options } = await fixture("partial")
+  const session = await nativeCodex.open(options)
+  const turn = await session.start({ text: "hello" })
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "text", text: "Re" },
+    { type: "text", text: "ady" },
+    { type: "text", text: " 🌿", phase: "final" },
+    { type: "terminal", outcome: "completed" },
+  ])
 })
