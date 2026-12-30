@@ -6,7 +6,7 @@ import { collect } from "./fixtures/events.js"
 import { openCodeTurn } from "../src/opencode-turn.js"
 import { opencode } from "../src/opencode.js"
 
-async function fixture(v2: boolean) {
+async function fixture(v2: boolean, stallInterrupt = false) {
   const calls: { path: string, method?: string, body: unknown, connection?: string, port?: number, authorization?: string, directory: string | null }[] = []
   const prefix = v2 ? "/api" : ""
   const id = "ses_existing"
@@ -80,6 +80,11 @@ async function fixture(v2: boolean) {
         send("permission.asked", { sessionID: id, id: "per_1", [v2 ? "action" : "permission"]: "shell" })
       }
     }
+    if (stallInterrupt && path === session + (v2 ? "/interrupt" : "/abort")) {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.write("{")
+      return
+    }
     if (path.endsWith("/permission/denied/reply")) return res.writeHead(500).end()
     if (path.endsWith("permission/per_1/reply")) {
       if (v2) {
@@ -128,6 +133,15 @@ async function fixture(v2: boolean) {
   const options = { model: "local/mock", settings: { serverUrl, serverPassword: "fixture" }, environment: { OPENCODE_SERVER_PASSWORD: "local" }, mcp }
   return { calls, id, session, prompt, options, agent: opencode(options), streamClosed: () => stream.destroyed }
 }
+
+test.each([false, true])("closes despite an unfinished interrupt response body (v2=%s)", async v2 => {
+  const { agent, streamClosed } = await fixture(v2, true)
+  const session = await agent.open()
+  const turn = await session.start({ text: "wait" })
+  await session.close()
+  expect(await collect(turn.events)).toMatchObject([{ type: "terminal", outcome: "aborted" }])
+  await expect.poll(streamClosed).toBe(true)
+})
 
 test.each([false, true])("closes the event stream when a permission reply fails (v2=%s)", async v2 => {
   const { agent, streamClosed } = await fixture(v2)
