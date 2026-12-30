@@ -52,11 +52,21 @@ export interface ConfiguredHarness {
   open(cursor?: unknown): Promise<Session>
 }
 
+export function shareInspection<T>(inspect: () => Promise<T>) {
+  let pending: Promise<T> | undefined
+  return async () => {
+    if (pending) return structuredClone(await pending)
+    pending = inspect()
+    try { return await pending }
+    finally { pending = undefined }
+  }
+}
+
 export function configure(driver: Driver): (options?: HarnessOptions) => ConfiguredHarness {
   return (options: HarnessOptions = {}) => {
     const launch = { environment: process.env, settings: {}, ...options }
     return {
-      inspect: () => driver.inspect(launch),
+      inspect: shareInspection(() => driver.inspect(launch)),
       open: (cursor?: unknown) => driver.open({
         ...launch, cursor,
         cwd: launch.cwd ?? process.cwd(), threadId: launch.threadId ?? crypto.randomUUID(),
