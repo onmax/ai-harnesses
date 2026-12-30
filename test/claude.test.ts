@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test } from "vitest"
+import { collect } from "./fixtures/events.js"
 import { claudeCode } from "../src/index.js"
 
 async function fixture(name?: string, preapprovedTools?: readonly string[], unattended = false) {
@@ -194,5 +195,16 @@ test("reports context compaction and API retries", async () => {
     { type: "warning", message: "Claude API request failed (unknown). Retry 2 of 10 in 900 ms." },
     { type: "data", id: "boundary", kind: "context-compaction", value: { trigger: "auto", tokensBefore: 180000, tokensAfter: 20000, durationMs: 42 } },
     { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test("keeps partial text when Claude disconnects before the result", async () => {
+  const { agent } = await fixture()
+  const session = await agent("fixture").open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "disconnect" })
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "failed", reason: expect.stringContaining("disconnected") },
   ])
 })

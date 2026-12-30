@@ -41,6 +41,11 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
     pending = undefined
   }
 
+  function fail(error: unknown) {
+    flush("commentary")
+    queue.fail(error)
+  }
+
   async function control(id: string, request: Frame) {
     const name = string(request.tool_name) ?? "Tool"
     const input = object(request.input)
@@ -112,11 +117,11 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
     if (frame.type === "command_lifecycle" && typeof frame.command_uuid === "string" && steers.has(frame.command_uuid)) {
       if (frame.state === "started") steers.delete(frame.command_uuid)
       if (["cancelled", "discarded", "refused"].includes(String(frame.state)) && !interrupted) {
-        queue.fail(new Error("Claude did not accept the correction"))
+        fail(new Error("Claude did not accept the correction"))
       }
     }
     if (frame.type === "control_request" && typeof frame.request_id === "string") {
-      void control(frame.request_id, object(frame.request)).catch(queue.fail)
+      void control(frame.request_id, object(frame.request)).catch(fail)
     }
     else if (frame.type === "control_cancel_request" && typeof frame.request_id === "string") queue.cancel(frame.request_id)
     else if (frame.type === "stream_event") {
@@ -177,7 +182,7 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
     }
   }
   return {
-    queue, receive, steers,
+    queue, receive, steers, fail,
     get active() { return !interrupted && !queue.done },
     interrupt() { interrupted = true },
   }

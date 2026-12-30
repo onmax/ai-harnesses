@@ -26,7 +26,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     failure = error
     if (!(error instanceof MissingConversation)) disconnected.abort(error)
     for (const pending of requests.values()) pending.reject(error)
-    active?.queue.fail(error)
+    active?.fail(error)
   }
   void process.spawned.catch(fail)
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })

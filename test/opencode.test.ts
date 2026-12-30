@@ -44,6 +44,11 @@ async function fixture(v2: boolean) {
       if (!stream) return res.writeHead(409).end()
       if (body.includes("fail")) return res.writeHead(500).end()
       if (body.includes("denied reply")) send("permission.asked", { sessionID: id, id: "denied", [v2 ? "action" : "permission"]: "shell" })
+      if (body.includes("disconnect")) {
+        if (v2) send("session.text.delta", { sessionID: id, assistantMessageID: "m", ordinal: 1, delta: "Working" })
+        else send("message.part.delta", { sessionID: id, messageID: "m", partID: "p", field: "text", delta: "Working" })
+        stream.end()
+      }
       if (body.includes("mixed lines")) {
         stream.write("id: 1\rdata: \r\r")
         stream.write('data:{"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
@@ -246,5 +251,16 @@ test("parses SSE frames when CRLF pairs split across stream chunks", async () =>
   expect(await collect(turn.events)).toMatchObject([
     { type: "text", text: "ok", phase: "final" },
     { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test.each([false, true])("keeps partial text when the event stream disconnects (v2=%s)", async v2 => {
+  const { agent } = await fixture(v2)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "disconnect" })
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "failed", reason: "OpenCode event stream disconnected" },
   ])
 })

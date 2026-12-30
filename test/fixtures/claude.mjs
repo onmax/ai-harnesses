@@ -33,6 +33,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response } })
     if (frame.request.subtype === "interrupt") send({ type: "result", subtype: "error", is_error: true })
   }
+  if (frame.type === "user" && frame.message.content[0]?.text === "disconnect") {
+    assistant("a", null, { type: "text", text: "Working" })
+    process.stdin.destroy()
+    break
+  }
   if (frame.type === "user" && frame.message.content[0]?.text === "compact") {
     send({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: 529, error: "overloaded" })
     send({ type: "system", subtype: "api_retry", attempt: 2, max_retries: 10, retry_delay_ms: 900, error_status: null, error: "unknown" })

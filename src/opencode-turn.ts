@@ -77,6 +77,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     }
   }
   function fail(error: unknown) {
+    flush("commentary")
     queue.fail(error)
     cancel.abort()
   }
@@ -244,7 +245,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       })
     }
     catch (error) {
-      if (!interrupting) queue.fail(error)
+      if (!interrupting) fail(error)
     }
     finally { cancel.abort() }
   }
