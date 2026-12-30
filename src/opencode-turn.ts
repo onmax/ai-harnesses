@@ -83,10 +83,11 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     queue.fail(error)
     cancel.abort()
   }
-  function finish(outcome: "completed" | "aborted" | "failed", error?: unknown) {
+  function finish(requested: "completed" | "aborted" | "failed", error?: unknown) {
+    const outcome = interrupting ? "aborted" : requested
     flush(outcome === "completed" ? "final" : "commentary")
     const reason = string(object(object(error).data).message) ?? string(object(error).message) ?? string(object(error).name)
-    emit({ type: "terminal", outcome: interrupting ? "aborted" : outcome, reason })
+    emit({ type: "terminal", outcome, reason })
   }
   function usage(responseId: string, value: unknown) {
     const raw = object(value)

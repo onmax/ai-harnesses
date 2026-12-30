@@ -295,3 +295,33 @@ test("does not echo an unattributed OpenCode 1 prompt on disconnect", async () =
     { type: "terminal", outcome: "failed", reason: "OpenCode event stream disconnected" },
   ])
 })
+
+test("idle during an interrupt keeps assistant commentary and omits unattributed text", async () => {
+  const stream = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>()
+  const writer = stream.writable.getWriter()
+  const abort = Promise.withResolvers<void>()
+  const turn = openCodeTurn({
+    signal: new AbortController().signal, v2: false, external: undefined, prefix: "",
+    subscribe: async () => stream.readable, close: async () => {},
+    async json(path) {
+      if (path.endsWith("/abort")) await abort.promise
+      return {}
+    },
+  }, "s1", undefined, "hi", [], true)
+  await turn.ready
+  async function send(type: string, properties: object) {
+    await writer.write(new TextEncoder().encode("data: " + JSON.stringify({ type, properties }) + "\n\n"))
+  }
+  await send("message.part.updated", { part: { sessionID: "s1", messageID: "u", id: "p", type: "text", text: "hi" } })
+  await send("message.updated", { info: { sessionID: "s1", id: "m", role: "assistant" } })
+  await send("message.part.delta", { sessionID: "s1", messageID: "m", partID: "a", field: "text", delta: "Working" })
+  const interrupted = turn.interrupt()
+  await send("session.idle", { sessionID: "s1" })
+  const events = await collect(turn.events)
+  abort.resolve()
+  await interrupted
+  expect(events).toMatchObject([
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "aborted" },
+  ])
+})
