@@ -44,6 +44,18 @@ async function fixture(v2: boolean, stallInterrupt = false) {
       if (!stream) return res.writeHead(409).end()
       if (body.includes("fail")) return res.writeHead(500).end()
       if (body.includes("denied reply")) send("permission.asked", { sessionID: id, id: "denied", [v2 ? "action" : "permission"]: "shell" })
+      if (body.includes("disconnect")) {
+        if (v2) send("session.text.delta", { sessionID: id, assistantMessageID: "m", ordinal: 1, delta: "Working" })
+        else {
+          send("message.updated", { info: { sessionID: id, id: "m", role: "assistant" } })
+          send("message.part.delta", { sessionID: id, messageID: "m", partID: "p", field: "text", delta: "Working" })
+        }
+        stream.end()
+      }
+      if (body.includes("hi before role")) {
+        send("message.part.updated", { part: { sessionID: id, messageID: "u1", id: "p", type: "text", text: "hi before role" } })
+        stream.end()
+      }
       if (body.includes("mixed lines")) {
         stream.write("id: 1\rdata: \r\r")
         stream.write('data:{"type":"session.idle",\rdata: "properties":{"sessionID":"' + id + '"}}\r\r')
@@ -259,6 +271,76 @@ test("parses SSE frames when CRLF pairs split across stream chunks", async () =>
   )
   expect(await collect(turn.events)).toMatchObject([
     { type: "text", text: "ok", phase: "final" },
+    { type: "terminal", outcome: "completed" },
+  ])
+})
+
+test.each([false, true])("keeps partial text when the event stream disconnects (v2=%s)", async v2 => {
+  const { agent } = await fixture(v2)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "disconnect" })
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "failed", reason: "OpenCode event stream disconnected" },
+  ])
+})
+
+test("does not echo an unattributed OpenCode 1 prompt on disconnect", async () => {
+  const { agent } = await fixture(false)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "hi before role" })
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "terminal", outcome: "failed", reason: "OpenCode event stream disconnected" },
+  ])
+})
+
+test("idle during an interrupt keeps assistant commentary and omits unattributed text", async () => {
+  const stream = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>()
+  const writer = stream.writable.getWriter()
+  const abort = Promise.withResolvers<void>()
+  const turn = openCodeTurn({
+    signal: new AbortController().signal, v2: false, external: undefined, prefix: "",
+    subscribe: async () => stream.readable, close: async () => {},
+    async json(path) {
+      if (path.endsWith("/abort")) await abort.promise
+      return {}
+    },
+  }, "s1", undefined, "hi", [], true)
+  await turn.ready
+  async function send(type: string, properties: object) {
+    await writer.write(new TextEncoder().encode("data: " + JSON.stringify({ type, properties }) + "\n\n"))
+  }
+  await send("message.part.updated", { part: { sessionID: "s1", messageID: "u", id: "p", type: "text", text: "hi" } })
+  await send("message.updated", { info: { sessionID: "s1", id: "m", role: "assistant" } })
+  await send("message.part.delta", { sessionID: "s1", messageID: "m", partID: "a", field: "text", delta: "Working" })
+  const interrupted = turn.interrupt()
+  await send("session.idle", { sessionID: "s1" })
+  const events = await collect(turn.events)
+  abort.resolve()
+  await interrupted
+  expect(events).toMatchObject([
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "aborted" },
+  ])
+})
+
+test("late assistant attribution preserves pre-tool commentary", async () => {
+  const frames = [
+    { type: "message.part.delta", properties: { sessionID: "s", messageID: "m", partID: "p", field: "text", delta: "Working" } },
+    { type: "message.part.updated", properties: { part: { sessionID: "s", id: "t", type: "tool", tool: "shell", state: { status: "running" } } } },
+    { type: "message.updated", properties: { info: { sessionID: "s", id: "m", role: "assistant" } } },
+    { type: "session.idle", properties: { sessionID: "s" } },
+  ]
+  const stream = new Response(frames.map(frame => "data: " + JSON.stringify(frame) + "\n\n").join("")).body!
+  const turn = openCodeTurn(
+    { signal: new AbortController().signal, v2: false, external: undefined, prefix: "", subscribe: async () => stream, json: async () => ({}), close: async () => {} },
+    "s", undefined, "hi", [], true,
+  )
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "tool-start" },
+    { type: "text", phase: "commentary", text: "Working" },
     { type: "terminal", outcome: "completed" },
   ])
 })

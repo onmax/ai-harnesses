@@ -134,7 +134,10 @@ export function cursorTurn(send: (options: SendOptions) => Promise<Run>, unatten
       reasoningTokens: usage?.reasoningTokens, hasSubagents,
     } })
   }
-  void listen().catch(queue.fail)
+  void listen().catch(error => {
+    flush("commentary")
+    queue.fail(error)
+  })
   return {
     id: queue.id, events, respond, get done() { return queue.done },
     async steer(text: string) {
@@ -147,6 +150,7 @@ export function cursorTurn(send: (options: SendOptions) => Promise<Run>, unatten
     async interrupt() {
       if (cancelling) return cancelling
       if (queue.done) return
+      flush("commentary")
       emit({ type: "terminal", outcome: "aborted" })
       return cancelling = starting.then(current => current.cancel())
     },

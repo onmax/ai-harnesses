@@ -36,7 +36,7 @@ function fixture() {
   })
   const mcp = { name: "bridge", endpoint: "http://localhost/tools", authorizationHeader: "Bearer fixture" }
   const harness = cursor({ environment: { CURSOR_API_KEY: "fixture" }, model: "auto", mcp: async () => mcp })
-  return { harness, create, resume, open, store, send, close, cancel, steer, wait, me, list }
+  return { harness, create, resume, open, store, send, close, cancel, steer, wait, me, list, run }
 }
 
 test("loads the optional SDK only when used and checks credentials and models", async () => {
@@ -277,4 +277,22 @@ test("aborting a pending Cursor store open releases the late lease", async () =>
   pending.resolve(store)
   await vi.waitFor(() => expect(store.dispose).toHaveBeenCalledOnce())
   expect(create).not.toHaveBeenCalled()
+})
+
+test.each(["send", "wait", "interrupt"])("keeps partial text when a Cursor run stops during %s", async stage => {
+  const { harness, send, wait, run } = fixture()
+  const session = await harness.open()
+  onTestFinished(() => session.close())
+  send.mockImplementationOnce(async (_message, callbacks) => {
+    callbacks.onDelta({ update: { type: "text-delta", text: "Working" } })
+    if (stage === "send") throw new Error("Disconnected")
+    return run
+  })
+  const turn = await session.start({ text: "hello" })
+  if (stage === "wait") wait.reject(new Error("Disconnected"))
+  if (stage === "interrupt") await turn.interrupt()
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: stage === "interrupt" ? "aborted" : "failed" },
+  ])
 })

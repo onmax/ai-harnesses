@@ -61,29 +61,38 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
   const { emit, id, events, respond } = queue
   const path = api.prefix + "/session/" + encodeURIComponent(session)
   const cancel = new AbortController()
-  const users = new Set<string>()
-  const blocks = new Map<string, { type: "text" | "reasoning", messageId: string, length: number, chunks: string[] }>()
+  const roles = new Map<string, "user" | "assistant">()
+  const blocks = new Map<string, { type: "text" | "reasoning", messageId: string, length: number, chunks: string[], deferred?: boolean }>()
   const tools = new Map<string, { name: string, input: unknown }>()
   const responses = new Set<string>()
   let interrupting: Promise<void> | undefined
   let submitted = false
 
-  function flush(phase: "final" | "commentary") {
+  function flush(phase: "final" | "commentary", attributed?: string) {
     for (const [id, block] of blocks) {
-      if (block.type !== "text" || !block.length || users.has(block.messageId)) continue
+      if (block.type !== "text" || !block.length) continue
+      if (attributed !== undefined && (!block.deferred || block.messageId !== attributed)) continue
+      const role = roles.get(block.messageId)
+      if (role === "user") continue
+      if (!api.v2 && role === undefined && (phase === "commentary" || block.deferred)) {
+        block.deferred = true
+        continue
+      }
       const text = block.chunks.length === 1 ? block.chunks[0] : block.chunks.join("")
       emit({ type: "text", id, phase, messageId: block.messageId, text })
       blocks.delete(id)
     }
   }
   function fail(error: unknown) {
+    flush("commentary")
     queue.fail(error)
     cancel.abort()
   }
-  function finish(outcome: "completed" | "aborted" | "failed", error?: unknown) {
+  function finish(requested: "completed" | "aborted" | "failed", error?: unknown) {
+    const outcome = interrupting ? "aborted" : requested
     flush(outcome === "completed" ? "final" : "commentary")
     const reason = string(object(object(error).data).message) ?? string(object(error).message) ?? string(object(error).name)
-    emit({ type: "terminal", outcome: interrupting ? "aborted" : outcome, reason })
+    emit({ type: "terminal", outcome, reason })
   }
   function usage(responseId: string, value: unknown) {
     const raw = object(value)
@@ -161,8 +170,9 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       queue.cancel(String(data.requestID ?? data.id))
     }
     else if (type === "message.updated") {
-      if (info.role === "user") users.add(String(info.id))
-      else {
+      if (info.role === "user" || info.role === "assistant") roles.set(String(info.id), info.role)
+      if (!api.v2 && info.role === "assistant") flush("commentary", String(info.id))
+      if (info.role !== "user") {
         if (object(info.time).completed) usage(String(info.id), info.tokens)
         if (info.error) finish("failed", info.error)
       }
@@ -182,7 +192,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     else if (type === "session.step.ended" || type === "session.step.failed") usage(String(data.assistantMessageID), data.tokens)
     else if (type === "message.part.updated" || type === "message.part.delta" || /^session\.(text|reasoning)\./.test(type)) {
       const messageId = String(data.assistantMessageID ?? part.messageID ?? data.messageID)
-      if (users.has(messageId) || part.synthetic || part.ignored) return
+      if (roles.get(messageId) === "user" || part.synthetic || part.ignored) return
       const kind = api.v2 ? type.split(".")[1] : string(part.type)
       const id = api.v2 ? [messageId, kind, data.ordinal].join(":") : String(part.id ?? data.partID)
       const previous = blocks.get(id)
@@ -244,7 +254,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       })
     }
     catch (error) {
-      if (!interrupting) queue.fail(error)
+      if (!interrupting) fail(error)
     }
     finally { cancel.abort() }
   }
