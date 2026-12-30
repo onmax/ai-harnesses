@@ -19,6 +19,18 @@ async function fixture(options: HarnessOptions = {}) {
   return { agent, cwd, frames: async () => (await readFile(LOG, "utf8")).trim().split("\n").map(line => JSON.parse(line)) }
 }
 
+test("Pi shares only overlapping inspections of the same configured agent", async () => {
+  const { agent, frames } = await fixture()
+  const other = await fixture()
+  const [first, second] = await Promise.all([agent.inspect(), agent.inspect(), other.agent.inspect()])
+  expect(first).toEqual(second)
+  expect(first.models).not.toBe(second.models)
+  expect((await frames()).filter(frame => frame.type === "get_state")).toHaveLength(1)
+  expect((await other.frames()).filter(frame => frame.type === "get_state")).toHaveLength(1)
+  await agent.inspect()
+  expect((await frames()).filter(frame => frame.type === "get_state")).toHaveLength(2)
+})
+
 test("Pi keeps session defaults when a caller forwards undefined options", async () => {
   const { agent } = await fixture({ onConnect: undefined, threadId: undefined })
   const session = await agent.open()

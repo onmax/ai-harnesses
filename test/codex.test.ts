@@ -27,6 +27,16 @@ async function fixture(scenario = "") {
 
 const test = it.skipIf(process.platform === "win32")
 
+test("Codex shares concurrent probes and retries after a disconnect", async () => {
+  const { options, frames } = await fixture("disconnect")
+  const agent = codex(options)
+  const results = await Promise.allSettled([agent.inspect(), agent.inspect()])
+  expect(results.map(result => result.status)).toEqual(["rejected", "rejected"])
+  expect((await frames()).filter(frame => frame.method === "initialize")).toHaveLength(1)
+  await expect(agent.inspect()).rejects.toThrow()
+  expect((await frames()).filter(frame => frame.method === "initialize")).toHaveLength(2)
+})
+
 test("inspects auth, quota windows and model names without starting a thread", async () => {
   const { options, frames } = await fixture()
   expect(await nativeCodex.inspect(options)).toMatchObject({

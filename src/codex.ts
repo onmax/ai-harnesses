@@ -11,7 +11,7 @@ import { codexTurn, textInput } from "./codex-turn.js"
 import type { Harness, Session } from "./index.js"
 import { codexLaunch } from "./codex-home.js"
 import { codexWindows } from "./usage-limits.js"
-import { startupLifetime, startupMcp, inspectError, string, type Driver } from "./shared.js"
+import { shareInspection, startupLifetime, startupMcp, inspectError, string, type Driver } from "./shared.js"
 
 async function catalog(rpc: CodexConnection) {
   const models = []
@@ -140,7 +140,7 @@ export function codex(options: CodexOptions = {}) {
   const { command = "codex", args = [], environment = process.env, signal } = options
   const launch = { command, args, environment, signal }
   return {
-    inspect: () => nativeCodex.inspect(launch),
+    inspect: shareInspection(() => nativeCodex.inspect(launch)),
     open: (cursor?: string) => nativeCodex.open({
       ...options, ...launch, cursor,
       cwd: options.cwd ?? process.cwd(), threadId: options.threadId ?? crypto.randomUUID(),
