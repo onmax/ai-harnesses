@@ -184,6 +184,17 @@ test("uses extra usage when the spend and limit have different currencies", asyn
   expect(inspection.usageLimits?.windows.at(-1)).toMatchObject({ id: "monthly_spend", usedPercent: 90 })
 })
 
+test.each([
+  ["structured", []],
+  ["structured prose", [["commentary", "Here it is."]]],
+])("returns the structured output as the final answer for %s", async (text, commentary) => {
+  const { agent } = await fixture()
+  const session = await agent("first").open()
+  onTestFinished(() => session.close())
+  const events = await collect((await session.start({ text })).events)
+  expect(events.flatMap(event => event.type === "text" ? [[event.phase, event.text]] : [])).toEqual([...commentary, ["final", '{"format":"short"}']])
+})
+
 test("reports context compaction and API retries", async () => {
   const { agent } = await fixture()
   const session = await agent("fixture").open()

@@ -45,6 +45,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ type: "result", subtype: "success" })
     continue
   }
+  if (frame.type === "user" && ["structured", "structured prose"].includes(frame.message.content[0]?.text)) {
+    if (frame.message.content[0].text === "structured prose") assistant("a", "end_turn", { type: "text", text: "Here it is." })
+    send({ type: "result", subtype: "success", result: "", structured_output: { format: "short" } })
+    continue
+  }
   if (frame.type === "user" && frame.message.content[0]?.text === "check approvals") {
     ask("injected", "mcp__catalog__lookup", { query: "books" })
     continue

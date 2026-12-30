@@ -151,13 +151,15 @@ export function claudeEvents(send: (frame: object) => void, unattended: boolean,
     else if (frame.type === "result") {
       const failed = frame.is_error === true || frame.subtype !== "success"
       const continuing = !failed && !interrupted && steers.size > 0 && echoes.some(uuid => typeof uuid === "string")
-      flush(failed || interrupted || continuing ? "commentary" : "final")
+      const structured = !failed && !interrupted && !continuing ? frame.structured_output : undefined
+      flush(failed || interrupted || continuing || structured !== undefined ? "commentary" : "final")
       const tokens = usage(frame, hasSubagents)
       if (continuing) {
         segments.push(tokens)
         return
       }
-      if (!failed && !final && !interrupted && string(frame.result)) {
+      if (structured !== undefined) emit({ type: "text", id: queue.id, phase: "final", text: JSON.stringify(structured) })
+      else if (!failed && !final && !interrupted && string(frame.result)) {
         emit({ type: "text", id: queue.id, phase: "final", text: String(frame.result) })
       }
       if (tokens) {
