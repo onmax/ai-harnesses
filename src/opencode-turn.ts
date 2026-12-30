@@ -62,17 +62,22 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
   const path = api.prefix + "/session/" + encodeURIComponent(session)
   const cancel = new AbortController()
   const roles = new Map<string, "user" | "assistant">()
-  const blocks = new Map<string, { type: "text" | "reasoning", messageId: string, length: number, chunks: string[] }>()
+  const blocks = new Map<string, { type: "text" | "reasoning", messageId: string, length: number, chunks: string[], deferred?: boolean }>()
   const tools = new Map<string, { name: string, input: unknown }>()
   const responses = new Set<string>()
   let interrupting: Promise<void> | undefined
   let submitted = false
 
-  function flush(phase: "final" | "commentary") {
+  function flush(phase: "final" | "commentary", attributed?: string) {
     for (const [id, block] of blocks) {
       if (block.type !== "text" || !block.length) continue
+      if (attributed !== undefined && (!block.deferred || block.messageId !== attributed)) continue
       const role = roles.get(block.messageId)
-      if (role === "user" || !api.v2 && phase === "commentary" && role !== "assistant") continue
+      if (role === "user") continue
+      if (!api.v2 && role === undefined && (phase === "commentary" || block.deferred)) {
+        block.deferred = true
+        continue
+      }
       const text = block.chunks.length === 1 ? block.chunks[0] : block.chunks.join("")
       emit({ type: "text", id, phase, messageId: block.messageId, text })
       blocks.delete(id)
@@ -166,6 +171,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     }
     else if (type === "message.updated") {
       if (info.role === "user" || info.role === "assistant") roles.set(String(info.id), info.role)
+      if (!api.v2 && info.role === "assistant") flush("commentary", String(info.id))
       if (info.role !== "user") {
         if (object(info.time).completed) usage(String(info.id), info.tokens)
         if (info.error) finish("failed", info.error)

@@ -325,3 +325,22 @@ test("idle during an interrupt keeps assistant commentary and omits unattributed
     { type: "terminal", outcome: "aborted" },
   ])
 })
+
+test("late assistant attribution preserves pre-tool commentary", async () => {
+  const frames = [
+    { type: "message.part.delta", properties: { sessionID: "s", messageID: "m", partID: "p", field: "text", delta: "Working" } },
+    { type: "message.part.updated", properties: { part: { sessionID: "s", id: "t", type: "tool", tool: "shell", state: { status: "running" } } } },
+    { type: "message.updated", properties: { info: { sessionID: "s", id: "m", role: "assistant" } } },
+    { type: "session.idle", properties: { sessionID: "s" } },
+  ]
+  const stream = new Response(frames.map(frame => "data: " + JSON.stringify(frame) + "\n\n").join("")).body!
+  const turn = openCodeTurn(
+    { signal: new AbortController().signal, v2: false, external: undefined, prefix: "", subscribe: async () => stream, json: async () => ({}), close: async () => {} },
+    "s", undefined, "hi", [], true,
+  )
+  expect(await collect(turn.events)).toMatchObject([
+    { type: "tool-start" },
+    { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "completed" },
+  ])
+})
