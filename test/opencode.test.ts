@@ -46,7 +46,14 @@ async function fixture(v2: boolean) {
       if (body.includes("denied reply")) send("permission.asked", { sessionID: id, id: "denied", [v2 ? "action" : "permission"]: "shell" })
       if (body.includes("disconnect")) {
         if (v2) send("session.text.delta", { sessionID: id, assistantMessageID: "m", ordinal: 1, delta: "Working" })
-        else send("message.part.delta", { sessionID: id, messageID: "m", partID: "p", field: "text", delta: "Working" })
+        else {
+          send("message.updated", { info: { sessionID: id, id: "m", role: "assistant" } })
+          send("message.part.delta", { sessionID: id, messageID: "m", partID: "p", field: "text", delta: "Working" })
+        }
+        stream.end()
+      }
+      if (body.includes("hi before role")) {
+        send("message.part.updated", { part: { sessionID: id, messageID: "u1", id: "p", type: "text", text: "hi before role" } })
         stream.end()
       }
       if (body.includes("mixed lines")) {
@@ -261,6 +268,16 @@ test.each([false, true])("keeps partial text when the event stream disconnects (
   const turn = await session.start({ text: "disconnect" })
   expect(await collect(turn.events)).toMatchObject([
     { type: "text", phase: "commentary", text: "Working" },
+    { type: "terminal", outcome: "failed", reason: "OpenCode event stream disconnected" },
+  ])
+})
+
+test("does not echo an unattributed OpenCode 1 prompt on disconnect", async () => {
+  const { agent } = await fixture(false)
+  const session = await agent.open()
+  onTestFinished(() => session.close())
+  const turn = await session.start({ text: "hi before role" })
+  expect(await collect(turn.events)).toMatchObject([
     { type: "terminal", outcome: "failed", reason: "OpenCode event stream disconnected" },
   ])
 })

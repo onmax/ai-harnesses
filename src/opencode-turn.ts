@@ -61,7 +61,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
   const { emit, id, events, respond } = queue
   const path = api.prefix + "/session/" + encodeURIComponent(session)
   const cancel = new AbortController()
-  const users = new Set<string>()
+  const roles = new Map<string, "user" | "assistant">()
   const blocks = new Map<string, { type: "text" | "reasoning", messageId: string, length: number, chunks: string[] }>()
   const tools = new Map<string, { name: string, input: unknown }>()
   const responses = new Set<string>()
@@ -70,7 +70,9 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
 
   function flush(phase: "final" | "commentary") {
     for (const [id, block] of blocks) {
-      if (block.type !== "text" || !block.length || users.has(block.messageId)) continue
+      if (block.type !== "text" || !block.length) continue
+      const role = roles.get(block.messageId)
+      if (role === "user" || !api.v2 && phase === "commentary" && role !== "assistant") continue
       const text = block.chunks.length === 1 ? block.chunks[0] : block.chunks.join("")
       emit({ type: "text", id, phase, messageId: block.messageId, text })
       blocks.delete(id)
@@ -162,8 +164,8 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
       queue.cancel(String(data.requestID ?? data.id))
     }
     else if (type === "message.updated") {
-      if (info.role === "user") users.add(String(info.id))
-      else {
+      if (info.role === "user" || info.role === "assistant") roles.set(String(info.id), info.role)
+      if (info.role !== "user") {
         if (object(info.time).completed) usage(String(info.id), info.tokens)
         if (info.error) finish("failed", info.error)
       }
@@ -183,7 +185,7 @@ export function openCodeTurn(api: Server, session: string, model: unknown, text:
     else if (type === "session.step.ended" || type === "session.step.failed") usage(String(data.assistantMessageID), data.tokens)
     else if (type === "message.part.updated" || type === "message.part.delta" || /^session\.(text|reasoning)\./.test(type)) {
       const messageId = String(data.assistantMessageID ?? part.messageID ?? data.messageID)
-      if (users.has(messageId) || part.synthetic || part.ignored) return
+      if (roles.get(messageId) === "user" || part.synthetic || part.ignored) return
       const kind = api.v2 ? type.split(".")[1] : string(part.type)
       const id = api.v2 ? [messageId, kind, data.ordinal].join(":") : String(part.id ?? data.partID)
       const previous = blocks.get(id)
