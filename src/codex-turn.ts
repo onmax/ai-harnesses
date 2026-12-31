@@ -100,7 +100,7 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
   const requests = new Map<string, Message>()
   const resolutions = new Map<string, HarnessEvent>()
   const phases = new Map<string, "commentary" | "final">()
-  const streamed = new Set<string>()
+  const emitted = new Map<string, string>()
   let active = true
 
   async function* events(): AsyncGenerator<HarnessEvent> {
@@ -142,8 +142,14 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
           const completed = method === "item/completed"
           if (item.type === "agentMessage") {
             if (item.phase === "commentary" || item.phase === "final_answer") phases.set(key, item.phase === "commentary" ? "commentary" : "final")
-            if (completed && !streamed.has(key) && typeof item.text === "string" && item.text) {
-              yield { type: "text", id: key, messageId: key, text: item.text, phase: phases.get(key) ?? "final" }
+            // Both started and completed items can contain a snapshot of the message.
+            const previous = emitted.get(key) ?? ""
+            if (typeof item.text === "string" && item.text.startsWith(previous)) {
+              const text = item.text.slice(previous.length)
+              if (text) {
+                emitted.set(key, item.text)
+                yield { type: "text", id: key, messageId: key, text, phase: phases.get(key) ?? "final" }
+              }
             }
           }
           else if (item.type === "plan") yield { type: "plan", id: key, kind: method, value: item }
@@ -164,8 +170,9 @@ export function codexTurn(rpc: CodexConnection, threadId: string, id: string, lo
         }
         case "item/agentMessage/delta": {
           const key = identifier(params.itemId)
-          streamed.add(key)
-          yield { type: "text", id: key, messageId: key, text: String(params.delta), phase: phases.get(key) ?? "final" }
+          const text = String(params.delta)
+          emitted.set(key, (emitted.get(key) ?? "") + text)
+          yield { type: "text", id: key, messageId: key, text, phase: phases.get(key) ?? "final" }
           break
         }
         case "item/reasoning/textDelta":

@@ -41,6 +41,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       event("turn/completed", { turn: { id: "stale", status: "completed" }, turnId: "stale" })
       event("item/agentMessage/delta", { threadId: "other", itemId: "other", delta: "unrelated" })
       const item = { type: "agentMessage", id: "a", phase: "commentary" }
+      if (process.env.SCENARIO === "initial-text") {
+        reply({ turn: { id: turnId } })
+        event("item/started", { item: { ...item, text: "a" } })
+        event("item/agentMessage/delta", { itemId: item.id, delta: "b" })
+        event("item/completed", { item: { ...item, text: "ab" } })
+        const edited = { ...item, id: "edited" }
+        event("item/started", { item: { ...edited, text: "" } })
+        event("item/agentMessage/delta", { itemId: edited.id, delta: "Hello" })
+        event("item/completed", { item: { ...edited, text: "\n\nHello" } })
+        const answer = { type: "agentMessage", id: "answer", phase: "final_answer" }
+        event("item/started", { item: { ...answer, text: "Re" } })
+        event("item/completed", { item: { ...answer, text: "Ready" } })
+        return complete("completed")
+      }
       event("item/started", { item })
       event("item/agentMessage/delta", { itemId: item.id, delta: "Checking" })
       event("item/completed", { item: { ...item, text: "Checking" } })
