@@ -216,13 +216,23 @@ interface Shutdown {
   active: Set<() => Promise<void>>
   interrupting: boolean
   interrupt: () => Promise<void>
+  listenerRemoved: (event: string | symbol) => void
+  hostHandled?: boolean
 }
 const host: NodeJS.Process & { [key]?: Shutdown } = process
-const shutdown: Shutdown = host[key] ??= { active: new Set(), interrupting: false, interrupt }
+const shutdown: Shutdown = host[key] ??= { active: new Set(), interrupting: false, interrupt, listenerRemoved }
 const { active } = shutdown
 
+// Node removes a prepended once listener before calling it. Remember it
+// until synchronous signal dispatch finishes, even if it was the last one.
+function listenerRemoved(event: string | symbol) {
+  if (event !== "SIGINT") return
+  shutdown.hostHandled = true
+  queueMicrotask(() => { shutdown.hostHandled = false })
+}
+
 async function interrupt() {
-  if (shutdown.interrupting || process.listenerCount("SIGINT") > 1) return
+  if (shutdown.interrupting || shutdown.hostHandled || process.listenerCount("SIGINT") > 1) return
   shutdown.interrupting = true
   try {
     await Promise.allSettled([...active].map(close => close()))
@@ -272,11 +282,17 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
       child.kill("SIGINT")
       return close()
     }
-    if (!active.size) process.prependListener("SIGINT", shutdown.interrupt)
+    if (!active.size) {
+      process.on("removeListener", shutdown.listenerRemoved)
+      process.prependListener("SIGINT", shutdown.interrupt)
+    }
     active.add(stop)
     void closed.then(() => {
       active.delete(stop)
-      if (!active.size && !shutdown.interrupting) process.off("SIGINT", shutdown.interrupt)
+      if (!active.size) {
+        process.off("removeListener", shutdown.listenerRemoved)
+        if (!shutdown.interrupting) process.off("SIGINT", shutdown.interrupt)
+      }
     })
   }
   return close

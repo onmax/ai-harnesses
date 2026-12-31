@@ -145,3 +145,17 @@ test.skipIf(process.platform === "win32")("close ends when ps never answers", as
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`)
   await closeWhenReady(context, acp, waits, true)
 }, 10000)
+
+test.skipIf(process.platform === "win32")("a prepended one-shot SIGINT handler controls host shutdown", async () => {
+  const shared = new URL("../src/shared.ts", import.meta.url)
+  const host = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { spawnAgent, agentCloser } from ${JSON.stringify(shared.href)}
+    const close = agentCloser(spawnAgent("sleep", ["5"], process.env))
+    process.prependOnceListener("SIGINT", async () => {
+      await close()
+      setTimeout(() => process.exit(42), 100)
+    })
+    process.kill(process.pid, "SIGINT")
+  `])
+  expect(await once(host, "exit")).toEqual([42, null])
+})
