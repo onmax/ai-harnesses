@@ -163,6 +163,7 @@ export function missingDirectory(cwd: string) {
 }
 
 export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
+  if (shutdown.interrupting) throw new Error("Cannot start an agent during SIGINT shutdown")
   const child = spawn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" })
   child.once("error", error => {
     if (object(error).code !== "ENOENT") return
@@ -209,16 +210,25 @@ async function survivors(group: number) {
 // A background command started by a shell can inherit SIGINT ignored.
 // Use the normal bounded shutdown path before restoring default Ctrl+C
 // termination. Hosts with their own handlers control their own shutdown.
-const active = new Set<() => Promise<void>>()
-let interrupting = false
+// Independently loaded copies must recognize the same library listener.
+const key = Symbol.for("ai-harnesses.process.shutdown.v1")
+interface Shutdown {
+  active: Set<() => Promise<void>>
+  interrupting: boolean
+  interrupt: () => Promise<void>
+}
+const host = process as NodeJS.Process & { [key]?: Shutdown }
+const shutdown: Shutdown = host[key] ??= { active: new Set(), interrupting: false, interrupt }
+const { active } = shutdown
+
 async function interrupt() {
-  if (interrupting || process.listenerCount("SIGINT") > 1) return
-  interrupting = true
+  if (shutdown.interrupting || process.listenerCount("SIGINT") > 1) return
+  shutdown.interrupting = true
   try {
     await Promise.allSettled([...active].map(close => close()))
   } finally {
-    interrupting = false
-    process.off("SIGINT", interrupt)
+    shutdown.interrupting = false
+    process.off("SIGINT", shutdown.interrupt)
     if (!process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT")
   }
 }
@@ -262,11 +272,11 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
       child.kill("SIGINT")
       return close()
     }
-    if (!active.size) process.prependListener("SIGINT", interrupt)
+    if (!active.size) process.prependListener("SIGINT", shutdown.interrupt)
     active.add(stop)
     void closed.then(() => {
       active.delete(stop)
-      if (!active.size && !interrupting) process.off("SIGINT", interrupt)
+      if (!active.size && !shutdown.interrupting) process.off("SIGINT", shutdown.interrupt)
     })
   }
   return close
