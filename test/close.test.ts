@@ -1,8 +1,8 @@
-import { execFile, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { promisify } from "node:util"
+import { once } from "node:events"
 import { expect, test, vi, type TestContext } from "vitest"
 import { acp, claudeCode, codex, muse, opencode, pi, type HarnessOptions } from "../src/index.js"
 
@@ -89,16 +89,33 @@ for (const mode of ["orphan", "redirect"] as const) {
   }, 8000)
 }
 
-test.skipIf(process.platform === "win32").concurrent("Ctrl+C in the host's terminal reaches the agent", async context => {
-  const read = await closeWhenReady(context, acp, `
-    require("node:child_process").execFile("ps", ["-o", "pgid=", "-p", String(process.pid)], (error, group) => {
-      if (error) throw error
-      writeFileSync("group", group)
-      ${waits}
-    })`, true)
-  const { stdout } = await promisify(execFile)("ps", ["-o", "pgid=", "-p", String(process.pid)])
-  expect((await read("group")).trim()).toBe(stdout.trim())
-})
+for (const background of [false, true]) {
+  test.skipIf(process.platform === "win32").concurrent(`Ctrl+C ends a ${background ? "background" : "direct"} agent`, async context => {
+    const cwd = await mkdtemp(join(tmpdir(), "harness-interrupt-"))
+    const shared = new URL("../src/shared.ts", import.meta.url)
+    const script = background ? "sleep 60 & echo $! > ready" : "echo $$ > ready; exec sleep 60"
+    const host = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { spawnAgent, agentCloser } from ${JSON.stringify(shared.href)}
+      agentCloser(spawnAgent("/bin/sh", ["-c", ${JSON.stringify(script)}], process.env))
+      process.getBuiltinModule("fs").writeFileSync("listening", "yes")
+    `], { cwd, detached: true })
+    const exit = once(host, "exit")
+    let pid = 0
+    context.onTestFinished(async () => {
+      host.kill("SIGKILL")
+      if (pid > 0 && running(pid)) process.kill(pid, "SIGKILL")
+      await rm(cwd, { force: true, recursive: true })
+    })
+    await vi.waitFor(async () => {
+      pid = Number(await readFile(join(cwd, "ready"), "utf8"))
+      await readFile(join(cwd, "listening"))
+      expect(pid).toBeGreaterThan(0)
+    })
+    process.kill(-host.pid!, "SIGINT")
+    expect(await exit).toEqual([null, "SIGINT"])
+    await vi.waitFor(() => expect(running(pid)).toBe(false))
+  }, 8000)
+}
 
 test.skipIf(process.platform === "win32").concurrent("close leaves the host's other programs running", async context => {
   const other = spawn("sleep", ["60"])

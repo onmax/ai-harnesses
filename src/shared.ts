@@ -3,7 +3,7 @@
  * environment is complete, including when a launcher forwards it over SSH.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { accessSync, constants, existsSync, readlinkSync, statSync } from "node:fs"
+import { existsSync, readlinkSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -162,30 +162,8 @@ export function missingDirectory(cwd: string) {
   return `Working directory "${cwd}" was not found. Create it or set cwd to an existing directory.`
 }
 
-// Keep native spawn errors for missing or inaccessible commands. Resolve
-// PATH relative to the agent's working directory, including empty entries.
-function executable(command: string, env: NodeJS.ProcessEnv, cwd = process.cwd()) {
-  if (!command || process.platform === "win32") return
-  const dirs = command.includes("/") ? [null] : (env.PATH ?? "/usr/bin:/bin").split(":")
-  for (const dir of dirs) {
-    // Leave ".." for the OS to resolve after following any symlinks.
-    const candidate = dir === null ? command : `${dir || "."}/${command}`
-    const path = candidate.startsWith("/") ? candidate : `${cwd}/${candidate}`
-    try {
-      accessSync(path, constants.X_OK)
-      if (statSync(path).isFile()) return candidate.startsWith("/") ? candidate : `./${candidate}`
-    } catch { /* Try the next PATH entry. */ }
-  }
-}
-
 export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
-  const path = executable(command, env, cwd)
-  // Hold the wrapper until we know its output endpoints. Use a separate
-  // descriptor so the handshake never consumes agent protocol input.
-  const child = path
-    ? spawn("/bin/sh", ["-c", 'read -r start <&3 && exec "$@" 3<&-', "sh", path, ...args],
-        { cwd, env, stdio: ["pipe", "pipe", "pipe", "pipe"] })
-    : spawn(command, args, { cwd, env, windowsHide: true })
+  const child = spawn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" })
   child.once("error", error => {
     if (object(error).code !== "ENOENT") return
     error.message = cwd && !existsSync(cwd)
@@ -216,36 +194,41 @@ async function outputs(pid: number) {
   })
 }
 
-// Agents share the host's process group, so Ctrl+C in its terminal ends them too.
-// Only signal top-level survivors, so agents can clean up first.
-async function survivors(pipes: string[]) {
-  if (!pipes.length) return []
+// A dedicated process group survives wrapper exit and excludes detached
+// servers. Only signal its top-level survivors so agents can clean up first.
+async function survivors(group: number) {
   const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], lookupOptions).catch(() => ({ stdout: "" }))
-  const processes = stdout.trim().split("\n").map(line => line.trim().split(/\s+/))
-  const group = processes.find(([pid]) => Number(pid) === process.pid)?.[2]
   const members = new Map<number, number>()
-  for (const [pid, parent, pgid, state] of processes) {
-    // As PID 1 in a container the host adopts orphans, so it doesn't count as their parent.
-    if (group && pgid === group && Number(pid) !== process.pid && !state.startsWith("Z")) members.set(Number(pid), Number(parent))
+  for (const line of stdout.trim().split("\n")) {
+    const [pid, parent, pgid, state] = line.trim().split(/\s+/)
+    if (Number(pgid) === group && !state.startsWith("Z")) members.set(Number(pid), Number(parent))
   }
-  // An unrelated supervisor may have adopted the agent. Only a parent
-  // sharing this launch's output should get a chance to clean up first.
-  await Promise.all([...members.keys()].map(async pid => {
-    if (!(await outputs(pid)).some(pipe => pipes.includes(pipe))) members.delete(pid)
-  }))
   return [...members].filter(([, parent]) => !members.has(parent)).map(([pid]) => pid)
+}
+
+// A background command started by a shell can inherit SIGINT ignored.
+// Use the normal bounded shutdown path before restoring default Ctrl+C
+// termination. Hosts with their own handlers control their own shutdown.
+const active = new Set<() => Promise<void>>()
+let interrupting = false
+async function interrupt() {
+  if (interrupting || process.listenerCount("SIGINT") > 1) return
+  interrupting = true
+  try {
+    await Promise.allSettled([...active].map(close => close()))
+  } finally {
+    interrupting = false
+    process.off("SIGINT", interrupt)
+    if (!process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT")
+  }
 }
 
 export function agentCloser(child: ChildProcessWithoutNullStreams) {
   const closed = new Promise<true>(resolve => child.once("close", () => resolve(true)))
   const closedWithin = (ms: number) => Promise.race([closed, sleep(ms, false, { ref: false })])
-  const root = process.platform !== "win32" && child.pid
-  const initial = root ? outputs(root) : Promise.resolve<string[]>([])
-  const gate = child.stdio[3]
-  if (gate && "end" in gate) {
-    gate.on("error", () => { /* The child may have exited before launch. */ })
-    void initial.then(() => gate.end("start\n"))
-  }
+  const group = process.platform !== "win32" && child.pid
+  // Capture before the wrapper redirects its own output or exits.
+  const initial = group ? outputs(group) : Promise.resolve<string[]>([])
   async function end() {
     child.stdin.end()
     if (await closedWithin(500)) return
@@ -256,21 +239,37 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
       const deadline = performance.now() + 2000
       while (performance.now() < deadline) {
         if (await closedWithin(200)) return
-        if (!root || (child.exitCode === null && child.signalCode === null)) continue
-        const remaining = await survivors(pipes)
-        for (const pid of remaining) {
-          if (signaled.has(pid)) continue
+        if (!group || (child.exitCode === null && child.signalCode === null)) continue
+        const remaining = await survivors(group)
+        await Promise.all(remaining.map(async pid => {
+          if (signaled.has(pid)) return
           signaled.add(pid)
+          const current = await outputs(pid)
+          // A fast launcher can exit before the initial lookup completes.
+          if (!current.some(pipe => !pipes.length || pipes.includes(pipe))) return
           try { process.kill(pid, signal) }
           catch { /* The process may already have exited. */ }
-        }
+        }))
       }
     }
     child.stdout.destroy()
     child.stderr.destroy()
   }
   let ending: Promise<void> | undefined
-  return () => ending ??= end()
+  const close = () => ending ??= end()
+  if (group) {
+    const stop = () => {
+      child.kill("SIGINT")
+      return close()
+    }
+    if (!active.size) process.prependListener("SIGINT", interrupt)
+    active.add(stop)
+    void closed.then(() => {
+      active.delete(stop)
+      if (!active.size && !interrupting) process.off("SIGINT", interrupt)
+    })
+  }
+  return close
 }
 
 export function launchProcess(options: InspectOptions, command: string, args: string[], cwd?: string) {
