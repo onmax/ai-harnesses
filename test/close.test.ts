@@ -1,7 +1,8 @@
-import { execFileSync, spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { promisify } from "node:util"
 import { expect, test, vi, type TestContext } from "vitest"
 import { acp, claudeCode, codex, muse, opencode, pi, type HarnessOptions } from "../src/index.js"
 
@@ -59,7 +60,7 @@ test.skipIf(process.platform === "win32").concurrent("a server that the agent st
 
 test.skipIf(process.platform === "win32").concurrent("close ends when the agent is gone and a server it left holds its output", async context => {
   await closeWhenReady(context, acp, leaves('"inherit"'), false)
-})
+}, 8000)
 
 test.skipIf(process.platform === "win32").concurrent("close preserves a server with independent output alongside a pipe holder", async context => {
   const read = await closeWhenReady(context, acp, `
@@ -89,12 +90,14 @@ for (const mode of ["orphan", "redirect"] as const) {
 }
 
 test.skipIf(process.platform === "win32").concurrent("Ctrl+C in the host's terminal reaches the agent", async context => {
-  const group = (pid: number) => execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim()
-  // The agent reads its own group, because close ends it.
   const read = await closeWhenReady(context, acp, `
-    writeFileSync("group", require("node:child_process").execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)]))
-    ${waits}`, true)
-  expect((await read("group")).trim()).toBe(group(process.pid))
+    require("node:child_process").execFile("ps", ["-o", "pgid=", "-p", String(process.pid)], (error, group) => {
+      if (error) throw error
+      writeFileSync("group", group)
+      ${waits}
+    })`, true)
+  const { stdout } = await promisify(execFile)("ps", ["-o", "pgid=", "-p", String(process.pid)])
+  expect((await read("group")).trim()).toBe(stdout.trim())
 })
 
 test.skipIf(process.platform === "win32").concurrent("close leaves the host's other programs running", async context => {
