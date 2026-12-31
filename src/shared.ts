@@ -4,7 +4,7 @@
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, readlink, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
@@ -178,8 +178,26 @@ function signalProcess(pid: number, signal: NodeJS.Signals | 0) {
   catch { return false }
 }
 
+const run = promisify(execFile)
+const lookupOptions = { timeout: 500, killSignal: "SIGKILL" } as const
+
+// Node's stdio pipes are Unix sockets. Compare the child-side endpoints,
+// since a sibling with redirected output must survive even if close stalls.
+async function outputs(pid: number) {
+  if (process.platform === "linux") {
+    const links = await Promise.all([1, 2].map(fd => readlink(`/proc/${pid}/fd/${fd}`).catch(() => "")))
+    return links.filter(link => link.startsWith("socket:") || link.startsWith("pipe:"))
+  }
+  // On macOS lsof reports the socket's kernel address as its device.
+  const { stdout } = await run("lsof", ["-nP", "-a", "-p", String(pid), "-d", "1,2", "-FtD"], lookupOptions).catch(() => ({ stdout: "" }))
+  return stdout.split(/^f/m).flatMap(file => {
+    const device = file.match(/^D(0x[0-9a-f]+)$/im)?.[1]
+    return device && Number(device) && /^tunix$/im.test(file) ? [device] : []
+  })
+}
+
 async function processesBelow(root: number) {
-  const { stdout } = await promisify(execFile)("ps", ["-A", "-o", "pid=,ppid="]).catch(() => ({ stdout: "" }))
+  const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid="], lookupOptions).catch(() => ({ stdout: "" }))
   const all = stdout.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number))
   const tree = [{ pid: root, parent: 0 }]
   for (const { pid } of tree) tree.push(...all.filter(([, parent]) => parent === pid).map(([child]) => ({ pid: child, parent: pid })))
@@ -195,21 +213,24 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
   const closed = new Promise<true>(resolve => child.once("close", () => resolve(true)))
   const closedWithin = (ms: number) => Promise.race([closed, sleep(ms, false, { ref: false })])
   async function end() {
+    // EOF can make the wrapper exit and orphan its children immediately.
+    const root = process.platform !== "win32" && child.exitCode === null && child.signalCode === null && child.pid
+    const [below, pipes] = root ? await Promise.all([processesBelow(root), outputs(root)]) : [[], []]
     child.stdin.end()
     if (await closedWithin(500)) return
-    const below = child.pid ? await processesBelow(child.pid) : []
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       child.kill(signal)
       const signaled = new Set<number>()
-      for (let wait = 0; wait < 2000; wait += 200) {
+      const deadline = performance.now() + 2000
+      while (performance.now() < deadline) {
         const exited = child.exitCode !== null || child.signalCode !== null
         if (await closedWithin(200)) return
         if (!exited) continue
-        for (const { pid, parent } of below) {
-          if (signaled.has(pid) || signalProcess(parent, 0)) continue
+        await Promise.all(below.map(async ({ pid, parent }) => {
+          if (signaled.has(pid) || signalProcess(parent, 0)) return
           signaled.add(pid)
-          signalProcess(pid, signal)
-        }
+          if ((await outputs(pid)).some(pipe => pipes.includes(pipe))) signalProcess(pid, signal)
+        }))
       }
     }
     child.stdout.destroy()

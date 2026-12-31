@@ -12,7 +12,7 @@ function running(pid: number) {
 }
 
 /** Opens an agent whose program is `code`, closes it once `ready` exists, and returns how to read the files it wrote. */
-async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean) {
+async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean | "eof") {
   const cwd = await mkdtemp(join(tmpdir(), "harness-close-"))
   const read = (name: string) => readFile(join(cwd, name), "utf8")
   onTestFinished(async () => {
@@ -22,7 +22,9 @@ async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, cod
   })
   await writeFile(join(cwd, "agent.cjs"), `const { spawn } = require("node:child_process"), { writeFileSync } = require("node:fs")\n${code}`)
   // The last line keeps the shell from replacing itself with the agent.
-  await writeFile(join(cwd, "agent"), `#!/bin/sh\n${wrap ? "" : "exec "}"${process.execPath}" "${cwd}/agent.cjs"\nexit\n`, { mode: 0o700 })
+  const command = `"${process.execPath}" "${cwd}/agent.cjs"`
+  const script = wrap === "eof" ? `${command} &\nwhile read -r line; do :; done` : `${wrap ? "" : "exec "}${command}`
+  await writeFile(join(cwd, "agent"), `#!/bin/sh\n${script}\nexit\n`, { mode: 0o700 })
   let close!: () => Promise<void>
   const opening = agent({ cwd, command: join(cwd, "agent"), environment: {}, onConnect(connection) { close = connection.close } }).open().catch(() => {})
   await vi.waitFor(async () => expect(await read("ready")).not.toBe(""), 5000)
@@ -54,3 +56,16 @@ test.skipIf(process.platform === "win32").concurrent("a server that the agent st
 test.skipIf(process.platform === "win32").concurrent("close ends when the agent is gone and a server it left holds its output", async context => {
   await closeWhenReady(context, acp, leaves('"inherit"'), false)
 })
+
+test.skipIf(process.platform === "win32").concurrent("close preserves a server with independent output alongside a pipe holder", async context => {
+  const read = await closeWhenReady(context, acp, `
+    setInterval(() => {}, 1000)
+    spawn("sleep", ["8"], { stdio: "inherit" })
+    ${leaves('"ignore"')}`, false)
+  expect(running(Number(await read("ready")))).toBe(true)
+})
+
+test.skipIf(process.platform === "win32").concurrent("close finds the agent before its wrapper exits on EOF", async context => {
+  const read = await closeWhenReady(context, acp, waits, "eof")
+  await vi.waitFor(async () => expect(running(Number(await read("ready")))).toBe(false))
+}, 8000)
