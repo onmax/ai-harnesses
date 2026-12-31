@@ -163,7 +163,7 @@ export function missingDirectory(cwd: string) {
 }
 
 export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
-  const child = spawn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" })
+  const child = spawn(command, args, { cwd, env, windowsHide: true })
   child.once("error", error => {
     if (object(error).code !== "ENOENT") return
     error.message = cwd && !existsSync(cwd)
@@ -194,14 +194,16 @@ async function outputs(pid: number) {
   })
 }
 
-// A dedicated process group survives wrapper exit and excludes detached
-// servers. Only signal its top-level survivors so agents can clean up first.
-async function survivors(group: number) {
+// Agents share the host's process group, so Ctrl+C in its terminal ends them too.
+// Only signal top-level survivors, so agents can clean up first.
+async function survivors() {
   const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], lookupOptions).catch(() => ({ stdout: "" }))
+  const processes = stdout.trim().split("\n").map(line => line.trim().split(/\s+/))
+  const group = processes.find(([pid]) => Number(pid) === process.pid)?.[2]
   const members = new Map<number, number>()
-  for (const line of stdout.trim().split("\n")) {
-    const [pid, parent, pgid, state] = line.trim().split(/\s+/)
-    if (Number(pgid) === group && !state.startsWith("Z")) members.set(Number(pid), Number(parent))
+  for (const [pid, parent, pgid, state] of processes) {
+    // As PID 1 in a container the host adopts orphans, so it doesn't count as their parent.
+    if (group && pgid === group && Number(pid) !== process.pid && !state.startsWith("Z")) members.set(Number(pid), Number(parent))
   }
   return [...members].filter(([, parent]) => !members.has(parent)).map(([pid]) => pid)
 }
@@ -209,9 +211,9 @@ async function survivors(group: number) {
 export function agentCloser(child: ChildProcessWithoutNullStreams) {
   const closed = new Promise<true>(resolve => child.once("close", () => resolve(true)))
   const closedWithin = (ms: number) => Promise.race([closed, sleep(ms, false, { ref: false })])
-  const group = process.platform !== "win32" && child.pid
+  const root = process.platform !== "win32" && child.pid
   // Capture before the wrapper redirects its own output or exits.
-  const initial = group ? outputs(group) : Promise.resolve<string[]>([])
+  const initial = root ? outputs(root) : Promise.resolve<string[]>([])
   async function end() {
     child.stdin.end()
     if (await closedWithin(500)) return
@@ -222,14 +224,13 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
       const deadline = performance.now() + 2000
       while (performance.now() < deadline) {
         if (await closedWithin(200)) return
-        if (!group || (child.exitCode === null && child.signalCode === null)) continue
-        const remaining = await survivors(group)
+        if (!root || (child.exitCode === null && child.signalCode === null)) continue
+        const remaining = await survivors()
         await Promise.all(remaining.map(async pid => {
           if (signaled.has(pid)) return
           signaled.add(pid)
-          const current = await outputs(pid)
-          // A fast launcher can exit before the initial lookup completes.
-          if (!current.some(pipe => !pipes.length || pipes.includes(pipe))) return
+          // The group also holds the host's other agents, so only an exact match counts.
+          if (!(await outputs(pid)).some(pipe => pipes.includes(pipe))) return
           try { process.kill(pid, signal) }
           catch { /* The process may already have exited. */ }
         }))

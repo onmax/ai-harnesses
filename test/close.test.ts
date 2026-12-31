@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -86,3 +87,41 @@ for (const mode of ["orphan", "redirect"] as const) {
     await vi.waitFor(async () => expect(running(Number(await read("ready")))).toBe(false))
   }, 8000)
 }
+
+test.skipIf(process.platform === "win32").concurrent("Ctrl+C in the host's terminal reaches the agent", async context => {
+  const group = (pid: number) => execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim()
+  // The agent reads its own group, because close ends it.
+  const read = await closeWhenReady(context, acp, `
+    writeFileSync("group", require("node:child_process").execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)]))
+    ${waits}`, true)
+  expect((await read("group")).trim()).toBe(group(process.pid))
+})
+
+test.skipIf(process.platform === "win32").concurrent("close leaves the host's other programs running", async context => {
+  const other = spawn("sleep", ["60"])
+  context.onTestFinished(() => { other.kill("SIGKILL") })
+  await closeWhenReady(context, acp, waits, "orphan")
+  expect(running(other.pid!)).toBe(true)
+  expect(other.signalCode).toBe(null)
+}, 8000)
+
+test.skipIf(process.platform === "win32").concurrent("a server with its own output outlives an agent behind a shell script", async context => {
+  // The agent is gone while its output stays held, so close looks at the server it left.
+  const read = await closeWhenReady(context, acp, `
+    spawn("sleep", ["8"], { stdio: "inherit" }).unref()
+    const server = spawn("sleep", ["60"], { stdio: "ignore" })
+    server.unref()
+    writeFileSync("ready", String(server.pid))`, true)
+  expect(running(Number(await read("ready")))).toBe(true)
+}, 8000)
+
+test.skipIf(process.platform === "win32")("close ends when ps never answers", async context => {
+  const bin = await mkdtemp(join(tmpdir(), "harness-ps-"))
+  context.onTestFinished(async () => {
+    vi.unstubAllEnvs()
+    await rm(bin, { force: true, recursive: true })
+  })
+  await writeFile(join(bin, "ps"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 })
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`)
+  await closeWhenReady(context, acp, waits, true)
+}, 10000)
