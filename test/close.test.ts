@@ -137,6 +137,12 @@ for (const [name, script, setup] of [
   }, 12000)
 }
 
+test.skipIf(process.platform === "win32").concurrent("an agent ignoring Ctrl+C ends after asynchronous host shutdown", async context => {
+  const { exit, pid } = await interruptHost(context, "sleep 60 & echo $! > ready", `process.on("SIGINT", () => setTimeout(() => process.exit(42), 100))`)
+  expect(await exit).toEqual([42, null])
+  await vi.waitFor(() => expect(running(pid)).toBe(false), 5000)
+}, 12000)
+
 test.skipIf(process.platform === "win32").concurrent("a host busy after Ctrl+C keeps an agent that ignores it", async context => {
   const { pid, read } = await interruptHost(context, "sleep 60 & echo $! > ready", `process.on("SIGINT", () => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)

@@ -210,13 +210,13 @@ async function survivors(group: number) {
 // Independently loaded copies must recognize the same library listener.
 const key = Symbol.for("ai-harnesses.process.interrupt.v2")
 interface Interrupts {
-  groups: Set<number>
+  groups: Map<number, (() => void) | undefined>
   interrupt: () => void
   listenerRemoved: (event: string | symbol) => void
   hostHandled?: boolean
 }
 const host: NodeJS.Process & { [key]?: Interrupts } = process
-const interrupts: Interrupts = host[key] ??= { groups: new Set(), interrupt, listenerRemoved }
+const interrupts: Interrupts = host[key] ??= { groups: new Map(), interrupt, listenerRemoved }
 const { groups } = interrupts
 
 // Node removes a prepended once listener before calling it. Remember it
@@ -233,18 +233,20 @@ function listenerRemoved(event: string | symbol) {
 function interrupt() {
   const { hostHandled } = interrupts
   process.off("SIGINT", interrupts.interrupt)
-  for (const group of groups) {
+  for (const [group, cancel] of groups) {
     try { process.kill(-group, "SIGINT") }
     catch { /* The agent may already have exited. */ }
+    if (cancel) continue
+    // EOF signals host exit, even after asynchronous shutdown. Keep one
+    // watcher per interrupted group until its agent closes.
+    const cleanup = spawn("/bin/sh", ["-c", 'read _; sleep 2; kill -s TERM -- "$1"; sleep 2; kill -s KILL -- "$1"', "sh", `-${group}`], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
+    cleanup.on("error", () => {})
+    cleanup.unref()
+    if ("unref" in cleanup.stdin && typeof cleanup.stdin.unref === "function") cleanup.stdin.unref()
+    groups.set(group, () => { cleanup.kill() })
   }
-  // The pipe closes when the host dies. This then stops the agents that ignored Ctrl+C. A host that lives on cancels it.
-  const cleanup = spawn("/bin/sh", ["-c", 'read _; sleep 2; kill -s TERM -- "$@"; sleep 2; kill -s KILL -- "$@"', "sh", ...[...groups].map(group => `-${group}`)], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
-  cleanup.on("error", () => {})
   if (!hostHandled && !process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT")
-  setImmediate(() => {
-    cleanup.kill()
-    listen()
-  })
+  setImmediate(listen)
 }
 
 function listen() {
@@ -286,9 +288,10 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
   let ending: Promise<void> | undefined
   if (group) {
     if (!groups.size) process.on("removeListener", interrupts.listenerRemoved)
-    groups.add(group)
+    groups.set(group, undefined)
     listen()
     void closed.then(() => {
+      groups.get(group)?.()
       groups.delete(group)
       if (groups.size) return
       process.off("removeListener", interrupts.listenerRemoved)
