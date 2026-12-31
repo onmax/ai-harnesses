@@ -2,12 +2,14 @@
  * Driver-independent launch, event and attachment helpers. A host-provided
  * environment is complete, including when a launcher forwards it over SSH.
  */
-import { spawn } from "node:child_process"
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { existsSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
+import { setTimeout as sleep } from "node:timers/promises"
+import { promisify } from "node:util"
 import type { Harness, HarnessEvent, Session, Turn } from "./index.js"
 
 export interface HarnessLaunch {
@@ -171,28 +173,66 @@ export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessE
   return child
 }
 
+function signalProcess(pid: number, signal: NodeJS.Signals | 0) {
+  try { return process.kill(pid, signal) }
+  catch { return false }
+}
+
+async function processesBelow(root: number) {
+  const { stdout } = await promisify(execFile)("ps", ["-A", "-o", "pid=,ppid="]).catch(() => ({ stdout: "" }))
+  const all = stdout.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number))
+  const tree = [{ pid: root, parent: 0 }]
+  for (const { pid } of tree) tree.push(...all.filter(([, parent]) => parent === pid).map(([child]) => ({ pid: child, parent: pid })))
+  return tree.slice(1)
+}
+
+/**
+ * Ends the agent once. `npx` or a shell script dies on a signal and leaves the
+ * agent below it running, with the output open. So when that output outlives the
+ * process we started, signal the highest process left: it ends its own children.
+ */
+export function agentCloser(child: ChildProcessWithoutNullStreams) {
+  const closed = new Promise<true>(resolve => child.once("close", () => resolve(true)))
+  const closedWithin = (ms: number) => Promise.race([closed, sleep(ms, false, { ref: false })])
+  async function end() {
+    child.stdin.end()
+    if (await closedWithin(500)) return
+    const below = child.pid ? await processesBelow(child.pid) : []
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      child.kill(signal)
+      const signaled = new Set<number>()
+      for (let wait = 0; wait < 2000; wait += 200) {
+        const exited = child.exitCode !== null || child.signalCode !== null
+        if (await closedWithin(200)) return
+        if (!exited) continue
+        for (const { pid, parent } of below) {
+          if (signaled.has(pid) || signalProcess(parent, 0)) continue
+          signaled.add(pid)
+          signalProcess(pid, signal)
+        }
+      }
+    }
+    child.stdout.destroy()
+    child.stderr.destroy()
+  }
+  let ending: Promise<void> | undefined
+  return () => ending ??= end()
+}
+
 export function launchProcess(options: InspectOptions, command: string, args: string[], cwd?: string) {
   const { signal, environment } = options
   signal?.throwIfAborted()
   const child = spawnAgent(command, args, environment, cwd)
-  const finished = new Promise<void>(resolve => child.once("close", () => resolve()))
+  const end = agentCloser(child)
   const spawned = new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve)
     child.on("error", reject)
   })
   child.stderr.resume()
   child.stdin.on("error", error => child.stdout.destroy(error))
-  let closing: Promise<void> | undefined
   function close() {
-    if (closing) return closing
     signal?.removeEventListener("abort", close)
-    child.stdin.end()
-    const terminate = setTimeout(() => child.kill("SIGTERM"), 500)
-    const kill = setTimeout(() => child.kill("SIGKILL"), 2500)
-    return closing = finished.finally(() => {
-      clearTimeout(terminate)
-      clearTimeout(kill)
-    })
+    return end()
   }
   signal?.addEventListener("abort", close, { once: true })
   return { child, spawned, close }

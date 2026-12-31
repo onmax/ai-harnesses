@@ -1,0 +1,56 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { expect, test, vi, type TestContext } from "vitest"
+import { acp, claudeCode, codex, muse, opencode, pi, type HarnessOptions } from "../src/index.js"
+
+type Agent = (options: Pick<HarnessOptions, "cwd" | "command" | "environment" | "onConnect">) => { open(): Promise<unknown> }
+
+function running(pid: number) {
+  try { return process.kill(pid, 0) }
+  catch { return false }
+}
+
+/** Opens an agent whose program is `code`, closes it once `ready` exists, and returns how to read the files it wrote. */
+async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean) {
+  const cwd = await mkdtemp(join(tmpdir(), "harness-close-"))
+  const read = (name: string) => readFile(join(cwd, name), "utf8")
+  onTestFinished(async () => {
+    const pid = Number(await read("ready"))
+    if (running(pid)) process.kill(pid, "SIGKILL")
+    await rm(cwd, { force: true, recursive: true })
+  })
+  await writeFile(join(cwd, "agent.cjs"), `const { spawn } = require("node:child_process"), { writeFileSync } = require("node:fs")\n${code}`)
+  // The last line keeps the shell from replacing itself with the agent.
+  await writeFile(join(cwd, "agent"), `#!/bin/sh\n${wrap ? "" : "exec "}"${process.execPath}" "${cwd}/agent.cjs"\nexit\n`, { mode: 0o700 })
+  let close!: () => Promise<void>
+  const opening = agent({ cwd, command: join(cwd, "agent"), environment: {}, onConnect(connection) { close = connection.close } }).open().catch(() => {})
+  await vi.waitFor(async () => expect(await read("ready")).not.toBe(""), 5000)
+  await Promise.all([close(), opening])
+  return read
+}
+
+const waits = `setInterval(() => {}, 1000); writeFileSync("ready", String(process.pid))\n`
+
+for (const [name, agent] of Object.entries({ codex, acp, opencode, claudeCode, pi, muse })) {
+  test.skipIf(process.platform === "win32").concurrent(`${name} closes an agent that a shell script started`, async context => {
+    const read = await closeWhenReady(context, agent, `process.on("SIGTERM", () => { writeFileSync("asked", "to stop"); process.exit() })\n${waits}`, true)
+    expect(await read("asked")).toBe("to stop")
+    const pid = Number(await read("ready"))
+    await vi.waitFor(() => expect(running(pid)).toBe(false))
+  })
+}
+
+const leaves = (output: string) => `
+  const server = spawn("sleep", ["60"], { detached: true, stdio: ["ignore", ${output}, ${output}] })
+  server.unref()
+  writeFileSync("ready", String(server.pid))`
+
+test.skipIf(process.platform === "win32").concurrent("a server that the agent started with its own output outlives close", async context => {
+  const read = await closeWhenReady(context, acp, `setInterval(() => {}, 1000)\n${leaves('"ignore"')}`, false)
+  expect(running(Number(await read("ready")))).toBe(true)
+})
+
+test.skipIf(process.platform === "win32").concurrent("close ends when the agent is gone and a server it left holds its output", async context => {
+  await closeWhenReady(context, acp, leaves('"inherit"'), false)
+})
