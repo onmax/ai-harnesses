@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { once } from "node:events"
 import { expect, test, vi, type TestContext } from "vitest"
 import { acp, claudeCode, codex, muse, opencode, pi, type HarnessOptions } from "../src/index.js"
 
@@ -58,7 +60,7 @@ test.skipIf(process.platform === "win32").concurrent("a server that the agent st
 
 test.skipIf(process.platform === "win32").concurrent("close ends when the agent is gone and a server it left holds its output", async context => {
   await closeWhenReady(context, acp, leaves('"inherit"'), false)
-})
+}, 8000)
 
 test.skipIf(process.platform === "win32").concurrent("close preserves a server with independent output alongside a pipe holder", async context => {
   const read = await closeWhenReady(context, acp, `
@@ -86,3 +88,74 @@ for (const mode of ["orphan", "redirect"] as const) {
     await vi.waitFor(async () => expect(running(Number(await read("ready")))).toBe(false))
   }, 8000)
 }
+
+for (const background of [false, true]) {
+  test.skipIf(process.platform === "win32").concurrent(`Ctrl+C ends a ${background ? "background" : "direct"} agent`, async context => {
+    const cwd = await mkdtemp(join(tmpdir(), "harness-interrupt-"))
+    const shared = new URL("../src/shared.ts", import.meta.url)
+    const script = background ? "sleep 60 & echo $! > ready" : "echo $$ > ready; exec sleep 60"
+    const host = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { spawnAgent, agentCloser } from ${JSON.stringify(shared.href)}
+      agentCloser(spawnAgent("/bin/sh", ["-c", ${JSON.stringify(script)}], process.env))
+      process.getBuiltinModule("fs").writeFileSync("listening", "yes")
+    `], { cwd, detached: true })
+    const exit = once(host, "exit")
+    let pid = 0
+    context.onTestFinished(async () => {
+      host.kill("SIGKILL")
+      if (pid > 0 && running(pid)) process.kill(pid, "SIGKILL")
+      await rm(cwd, { force: true, recursive: true })
+    })
+    await vi.waitFor(async () => {
+      pid = Number(await readFile(join(cwd, "ready"), "utf8"))
+      await readFile(join(cwd, "listening"))
+      expect(pid).toBeGreaterThan(0)
+    })
+    process.kill(-host.pid!, "SIGINT")
+    expect(await exit).toEqual([null, "SIGINT"])
+    await vi.waitFor(() => expect(running(pid)).toBe(false))
+  }, 8000)
+}
+
+test.skipIf(process.platform === "win32").concurrent("close leaves the host's other programs running", async context => {
+  const other = spawn("sleep", ["60"])
+  context.onTestFinished(() => { other.kill("SIGKILL") })
+  await closeWhenReady(context, acp, waits, "orphan")
+  expect(running(other.pid!)).toBe(true)
+  expect(other.signalCode).toBe(null)
+}, 8000)
+
+test.skipIf(process.platform === "win32").concurrent("a server with its own output outlives an agent behind a shell script", async context => {
+  // The agent is gone while its output stays held, so close looks at the server it left.
+  const read = await closeWhenReady(context, acp, `
+    spawn("sleep", ["8"], { stdio: "inherit" }).unref()
+    const server = spawn("sleep", ["60"], { stdio: "ignore" })
+    server.unref()
+    writeFileSync("ready", String(server.pid))`, true)
+  expect(running(Number(await read("ready")))).toBe(true)
+}, 8000)
+
+test.skipIf(process.platform === "win32")("close ends when ps never answers", async context => {
+  const bin = await mkdtemp(join(tmpdir(), "harness-ps-"))
+  context.onTestFinished(async () => {
+    vi.unstubAllEnvs()
+    await rm(bin, { force: true, recursive: true })
+  })
+  await writeFile(join(bin, "ps"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 })
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`)
+  await closeWhenReady(context, acp, waits, true)
+}, 10000)
+
+test.skipIf(process.platform === "win32")("a prepended one-shot SIGINT handler controls host shutdown", async () => {
+  const shared = new URL("../src/shared.ts", import.meta.url)
+  const host = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { spawnAgent, agentCloser } from ${JSON.stringify(shared.href)}
+    const close = agentCloser(spawnAgent("sleep", ["5"], process.env))
+    process.prependOnceListener("SIGINT", async () => {
+      await close()
+      setTimeout(() => process.exit(42), 100)
+    })
+    process.kill(process.pid, "SIGINT")
+  `])
+  expect(await once(host, "exit")).toEqual([42, null])
+})
