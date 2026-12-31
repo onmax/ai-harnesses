@@ -12,7 +12,7 @@ function running(pid: number) {
 }
 
 /** Opens an agent whose program is `code`, closes it once `ready` exists, and returns how to read the files it wrote. */
-async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean | "eof") {
+async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean | "eof" | "late") {
   const cwd = await mkdtemp(join(tmpdir(), "harness-close-"))
   const read = (name: string) => readFile(join(cwd, name), "utf8")
   onTestFinished(async () => {
@@ -23,7 +23,8 @@ async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, cod
   await writeFile(join(cwd, "agent.cjs"), `const { spawn } = require("node:child_process"), { writeFileSync } = require("node:fs")\n${code}`)
   // The last line keeps the shell from replacing itself with the agent.
   const command = `"${process.execPath}" "${cwd}/agent.cjs"`
-  const script = wrap === "eof" ? `${command} &\nwhile read -r line; do :; done` : `${wrap ? "" : "exec "}${command}`
+  const script = wrap === "late" ? `echo $$ > ready\nsleep 0.25\n${command}`
+    : wrap === "eof" ? `${command} &\nwhile read -r line; do :; done` : `${wrap ? "" : "exec "}${command}`
   await writeFile(join(cwd, "agent"), `#!/bin/sh\n${script}\nexit\n`, { mode: 0o700 })
   let close!: () => Promise<void>
   const opening = agent({ cwd, command: join(cwd, "agent"), environment: {}, onConnect(connection) { close = connection.close } }).open().catch(() => {})
@@ -68,4 +69,11 @@ test.skipIf(process.platform === "win32").concurrent("close preserves a server w
 test.skipIf(process.platform === "win32").concurrent("close finds the agent before its wrapper exits on EOF", async context => {
   const read = await closeWhenReady(context, acp, waits, "eof")
   await vi.waitFor(async () => expect(running(Number(await read("ready")))).toBe(false))
+}, 8000)
+
+test.skipIf(process.platform === "win32").concurrent("close catches an agent started during the EOF grace period", async context => {
+  const read = await closeWhenReady(context, acp, `
+    process.on("SIGTERM", () => { writeFileSync("asked", "to stop"); process.exit() })
+    ${waits}`, "late")
+  expect(await read("asked")).toBe("to stop")
 }, 8000)

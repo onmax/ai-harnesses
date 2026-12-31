@@ -196,12 +196,24 @@ async function outputs(pid: number) {
   })
 }
 
-async function processesBelow(root: number) {
+async function stillParented(pid: number, parent: number) {
+  if (process.platform !== "linux") return signalProcess(parent, 0)
+  // An unreaped wrapper still answers signal 0, but its children have moved.
+  const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "")
+  return Number(status.match(/^PPid:\s+(\d+)/m)?.[1]) === parent
+}
+
+async function processesBelow(root: number, below: Map<number, number>) {
   const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid="], lookupOptions).catch(() => ({ stdout: "" }))
   const all = stdout.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number))
-  const tree = [{ pid: root, parent: 0 }]
-  for (const { pid } of tree) tree.push(...all.filter(([, parent]) => parent === pid).map(([child]) => ({ pid: child, parent: pid })))
-  return tree.slice(1)
+  const tree = new Set([root])
+  for (const pid of tree) {
+    for (const [child, parent] of all) {
+      if (parent !== pid || tree.has(child)) continue
+      tree.add(child)
+      below.set(child, parent)
+    }
+  }
 }
 
 /**
@@ -215,10 +227,18 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
   async function end() {
     // EOF can make the wrapper exit and orphan its children immediately.
     const root = process.platform !== "win32" && child.exitCode === null && child.signalCode === null && child.pid
-    const [below, pipes] = root ? await Promise.all([processesBelow(root), outputs(root)]) : [[], []]
+    const below = new Map<number, number>()
+    async function refresh() {
+      if (root && child.exitCode === null && child.signalCode === null) await processesBelow(root, below)
+    }
+    const [pipes] = await Promise.all([root ? outputs(root) : Array<string>(), refresh()])
     child.stdin.end()
-    if (await closedWithin(500)) return
+    // A launcher may still be starting the agent when close is requested.
+    if (await closedWithin(250)) return
+    await refresh()
+    if (await closedWithin(250)) return
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      await refresh()
       child.kill(signal)
       const signaled = new Set<number>()
       const deadline = performance.now() + 2000
@@ -226,8 +246,8 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
         const exited = child.exitCode !== null || child.signalCode !== null
         if (await closedWithin(200)) return
         if (!exited) continue
-        await Promise.all(below.map(async ({ pid, parent }) => {
-          if (signaled.has(pid) || signalProcess(parent, 0)) return
+        await Promise.all(Array.from(below, async ([pid, parent]) => {
+          if (signaled.has(pid) || await stillParented(pid, parent)) return
           signaled.add(pid)
           if ((await outputs(pid)).some(pipe => pipes.includes(pipe))) signalProcess(pid, signal)
         }))
