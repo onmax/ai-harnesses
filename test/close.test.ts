@@ -12,7 +12,7 @@ function running(pid: number) {
 }
 
 /** Opens an agent whose program is `code`, closes it once `ready` exists, and returns how to read the files it wrote. */
-async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean | "eof" | "late") {
+async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, code: string, wrap: boolean | "eof" | "late" | "orphan" | "redirect") {
   const cwd = await mkdtemp(join(tmpdir(), "harness-close-"))
   const read = (name: string) => readFile(join(cwd, name), "utf8")
   onTestFinished(async () => {
@@ -23,7 +23,9 @@ async function closeWhenReady({ onTestFinished }: TestContext, agent: Agent, cod
   await writeFile(join(cwd, "agent.cjs"), `const { spawn } = require("node:child_process"), { writeFileSync } = require("node:fs")\n${code}`)
   // The last line keeps the shell from replacing itself with the agent.
   const command = `"${process.execPath}" "${cwd}/agent.cjs"`
-  const script = wrap === "late" ? `echo $$ > ready\nsleep 0.25\n${command}`
+  const script = wrap === "orphan" ? `${command} &`
+    : wrap === "redirect" ? `${command} &\nexec >/dev/null 2>&1\nwait`
+    : wrap === "late" ? `echo $$ > ready\nsleep 0.25\n${command}`
     : wrap === "eof" ? `${command} &\nwhile read -r line; do :; done` : `${wrap ? "" : "exec "}${command}`
   await writeFile(join(cwd, "agent"), `#!/bin/sh\n${script}\nexit\n`, { mode: 0o700 })
   let close!: () => Promise<void>
@@ -77,3 +79,10 @@ test.skipIf(process.platform === "win32").concurrent("close catches an agent sta
     ${waits}`, "late")
   expect(await read("asked")).toBe("to stop")
 }, 8000)
+
+for (const mode of ["orphan", "redirect"] as const) {
+  test.skipIf(process.platform === "win32").concurrent(`close stops a background agent after wrapper ${mode}`, async context => {
+    const read = await closeWhenReady(context, acp, waits, mode)
+    await vi.waitFor(async () => expect(running(Number(await read("ready")))).toBe(false))
+  }, 8000)
+}

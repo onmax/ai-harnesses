@@ -3,8 +3,8 @@
  * environment is complete, including when a launcher forwards it over SSH.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync } from "node:fs"
-import { mkdtemp, readdir, readFile, readlink, rm } from "node:fs/promises"
+import { existsSync, readlinkSync } from "node:fs"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
@@ -163,7 +163,7 @@ export function missingDirectory(cwd: string) {
 }
 
 export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
-  const child = spawn(command, args, { cwd, env, windowsHide: true })
+  const child = spawn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" })
   child.once("error", error => {
     if (object(error).code !== "ENOENT") return
     error.message = cwd && !existsSync(cwd)
@@ -173,11 +173,6 @@ export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessE
   return child
 }
 
-function signalProcess(pid: number, signal: NodeJS.Signals | 0) {
-  try { return process.kill(pid, signal) }
-  catch { return false }
-}
-
 const run = promisify(execFile)
 const lookupOptions = { timeout: 500, killSignal: "SIGKILL" } as const
 
@@ -185,71 +180,58 @@ const lookupOptions = { timeout: 500, killSignal: "SIGKILL" } as const
 // since a sibling with redirected output must survive even if close stalls.
 async function outputs(pid: number) {
   if (process.platform === "linux") {
-    const links = await Promise.all([1, 2].map(fd => readlink(`/proc/${pid}/fd/${fd}`).catch(() => "")))
+    const links = [1, 2].map(fd => {
+      try { return readlinkSync(`/proc/${pid}/fd/${fd}`) }
+      catch { return "" }
+    })
     return links.filter(link => link.startsWith("socket:") || link.startsWith("pipe:"))
   }
   // On macOS lsof reports the socket's kernel address as its device.
-  const { stdout } = await run("lsof", ["-nP", "-a", "-p", String(pid), "-d", "1,2", "-FtD"], lookupOptions).catch(() => ({ stdout: "" }))
+  const { stdout } = await run("lsof", ["-nP", "-a", "-p", String(pid), "-d", "1,2", "-FftD"], lookupOptions).catch(() => ({ stdout: "" }))
   return stdout.split(/^f/m).flatMap(file => {
     const device = file.match(/^D(0x[0-9a-f]+)$/im)?.[1]
     return device && Number(device) && /^tunix$/im.test(file) ? [device] : []
   })
 }
 
-async function stillParented(pid: number, parent: number) {
-  if (process.platform !== "linux") return signalProcess(parent, 0)
-  // An unreaped wrapper still answers signal 0, but its children have moved.
-  const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "")
-  return Number(status.match(/^PPid:\s+(\d+)/m)?.[1]) === parent
-}
-
-async function processesBelow(root: number, below: Map<number, number>) {
-  const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid="], lookupOptions).catch(() => ({ stdout: "" }))
-  const all = stdout.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number))
-  const tree = new Set([root])
-  for (const pid of tree) {
-    for (const [child, parent] of all) {
-      if (parent !== pid || tree.has(child)) continue
-      tree.add(child)
-      below.set(child, parent)
-    }
+// A dedicated process group survives wrapper exit and excludes detached
+// servers. Only signal its top-level survivors so agents can clean up first.
+async function survivors(group: number) {
+  const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], lookupOptions).catch(() => ({ stdout: "" }))
+  const members = new Map<number, number>()
+  for (const line of stdout.trim().split("\n")) {
+    const [pid, parent, pgid, state] = line.trim().split(/\s+/)
+    if (Number(pgid) === group && !state.startsWith("Z")) members.set(Number(pid), Number(parent))
   }
+  return [...members].filter(([, parent]) => !members.has(parent)).map(([pid]) => pid)
 }
 
-/**
- * Ends the agent once. `npx` or a shell script dies on a signal and leaves the
- * agent below it running, with the output open. So when that output outlives the
- * process we started, signal the highest process left: it ends its own children.
- */
 export function agentCloser(child: ChildProcessWithoutNullStreams) {
   const closed = new Promise<true>(resolve => child.once("close", () => resolve(true)))
   const closedWithin = (ms: number) => Promise.race([closed, sleep(ms, false, { ref: false })])
+  const group = process.platform !== "win32" && child.pid
+  // Capture before the wrapper redirects its own output or exits.
+  const initial = group ? outputs(group) : Promise.resolve<string[]>([])
   async function end() {
-    // EOF can make the wrapper exit and orphan its children immediately.
-    const root = process.platform !== "win32" && child.exitCode === null && child.signalCode === null && child.pid
-    const below = new Map<number, number>()
-    async function refresh() {
-      if (root && child.exitCode === null && child.signalCode === null) await processesBelow(root, below)
-    }
-    const [pipes] = await Promise.all([root ? outputs(root) : Array<string>(), refresh()])
     child.stdin.end()
-    // A launcher may still be starting the agent when close is requested.
-    if (await closedWithin(250)) return
-    await refresh()
-    if (await closedWithin(250)) return
+    if (await closedWithin(500)) return
+    const pipes = await initial
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-      await refresh()
       child.kill(signal)
       const signaled = new Set<number>()
       const deadline = performance.now() + 2000
       while (performance.now() < deadline) {
-        const exited = child.exitCode !== null || child.signalCode !== null
         if (await closedWithin(200)) return
-        if (!exited) continue
-        await Promise.all(Array.from(below, async ([pid, parent]) => {
-          if (signaled.has(pid) || await stillParented(pid, parent)) return
+        if (!group || (child.exitCode === null && child.signalCode === null)) continue
+        const remaining = await survivors(group)
+        await Promise.all(remaining.map(async pid => {
+          if (signaled.has(pid)) return
           signaled.add(pid)
-          if ((await outputs(pid)).some(pipe => pipes.includes(pipe))) signalProcess(pid, signal)
+          const current = await outputs(pid)
+          // A fast launcher can exit before the initial lookup completes.
+          if (!current.some(pipe => !pipes.length || pipes.includes(pipe))) return
+          try { process.kill(pid, signal) }
+          catch { /* The process may already have exited. */ }
         }))
       }
     }
