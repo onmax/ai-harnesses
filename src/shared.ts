@@ -2,12 +2,14 @@
  * Driver-independent launch, event and attachment helpers. A host-provided
  * environment is complete, including when a launcher forwards it over SSH.
  */
-import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { existsSync, readlinkSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
+import { setTimeout as sleep } from "node:timers/promises"
+import { promisify } from "node:util"
 import type { Harness, HarnessEvent, Session, Turn } from "./index.js"
 
 export interface HarnessLaunch {
@@ -161,7 +163,7 @@ export function missingDirectory(cwd: string) {
 }
 
 export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
-  const child = spawn(command, args, { cwd, env, windowsHide: true })
+  const child = spawn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" })
   child.once("error", error => {
     if (object(error).code !== "ENOENT") return
     error.message = cwd && !existsSync(cwd)
@@ -171,28 +173,89 @@ export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessE
   return child
 }
 
+const run = promisify(execFile)
+const lookupOptions = { timeout: 500, killSignal: "SIGKILL" } as const
+
+// Node's stdio pipes are Unix sockets. Compare the child-side endpoints,
+// since a sibling with redirected output must survive even if close stalls.
+async function outputs(pid: number) {
+  if (process.platform === "linux") {
+    const links = [1, 2].map(fd => {
+      try { return readlinkSync(`/proc/${pid}/fd/${fd}`) }
+      catch { return "" }
+    })
+    return links.filter(link => link.startsWith("socket:") || link.startsWith("pipe:"))
+  }
+  // On macOS lsof reports the socket's kernel address as its device.
+  const { stdout } = await run("lsof", ["-nP", "-a", "-p", String(pid), "-d", "1,2", "-FftD"], lookupOptions).catch(() => ({ stdout: "" }))
+  return stdout.split(/^f/m).flatMap(file => {
+    const device = file.match(/^D(0x[0-9a-f]+)$/im)?.[1]
+    return device && Number(device) && /^tunix$/im.test(file) ? [device] : []
+  })
+}
+
+// A dedicated process group survives wrapper exit and excludes detached
+// servers. Only signal its top-level survivors so agents can clean up first.
+async function survivors(group: number) {
+  const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], lookupOptions).catch(() => ({ stdout: "" }))
+  const members = new Map<number, number>()
+  for (const line of stdout.trim().split("\n")) {
+    const [pid, parent, pgid, state] = line.trim().split(/\s+/)
+    if (Number(pgid) === group && !state.startsWith("Z")) members.set(Number(pid), Number(parent))
+  }
+  return [...members].filter(([, parent]) => !members.has(parent)).map(([pid]) => pid)
+}
+
+export function agentCloser(child: ChildProcessWithoutNullStreams) {
+  const closed = new Promise<true>(resolve => child.once("close", () => resolve(true)))
+  const closedWithin = (ms: number) => Promise.race([closed, sleep(ms, false, { ref: false })])
+  const group = process.platform !== "win32" && child.pid
+  // Capture before the wrapper redirects its own output or exits.
+  const initial = group ? outputs(group) : Promise.resolve<string[]>([])
+  async function end() {
+    child.stdin.end()
+    if (await closedWithin(500)) return
+    const pipes = await initial
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      child.kill(signal)
+      const signaled = new Set<number>()
+      const deadline = performance.now() + 2000
+      while (performance.now() < deadline) {
+        if (await closedWithin(200)) return
+        if (!group || (child.exitCode === null && child.signalCode === null)) continue
+        const remaining = await survivors(group)
+        await Promise.all(remaining.map(async pid => {
+          if (signaled.has(pid)) return
+          signaled.add(pid)
+          const current = await outputs(pid)
+          // A fast launcher can exit before the initial lookup completes.
+          if (!current.some(pipe => !pipes.length || pipes.includes(pipe))) return
+          try { process.kill(pid, signal) }
+          catch { /* The process may already have exited. */ }
+        }))
+      }
+    }
+    child.stdout.destroy()
+    child.stderr.destroy()
+  }
+  let ending: Promise<void> | undefined
+  return () => ending ??= end()
+}
+
 export function launchProcess(options: InspectOptions, command: string, args: string[], cwd?: string) {
   const { signal, environment } = options
   signal?.throwIfAborted()
   const child = spawnAgent(command, args, environment, cwd)
-  const finished = new Promise<void>(resolve => child.once("close", () => resolve()))
+  const end = agentCloser(child)
   const spawned = new Promise<void>((resolve, reject) => {
     child.once("spawn", resolve)
     child.on("error", reject)
   })
   child.stderr.resume()
   child.stdin.on("error", error => child.stdout.destroy(error))
-  let closing: Promise<void> | undefined
   function close() {
-    if (closing) return closing
     signal?.removeEventListener("abort", close)
-    child.stdin.end()
-    const terminate = setTimeout(() => child.kill("SIGTERM"), 500)
-    const kill = setTimeout(() => child.kill("SIGKILL"), 2500)
-    return closing = finished.finally(() => {
-      clearTimeout(terminate)
-      clearTimeout(kill)
-    })
+    return end()
   }
   signal?.addEventListener("abort", close, { once: true })
   return { child, spawned, close }

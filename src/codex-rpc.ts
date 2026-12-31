@@ -5,7 +5,7 @@
  */
 import { createInterface } from "node:readline"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
-import { invalidReply, spawnAgent } from "./shared.js"
+import { agentCloser, invalidReply, spawnAgent } from "./shared.js"
 
 export interface CodexLaunch {
   command: string
@@ -34,7 +34,7 @@ export interface Message {
 export function connectCodex({ command, args, environment, signal }: CodexLaunch, cwd?: string) {
   signal?.throwIfAborted()
   const child = spawnAgent(command, ["app-server", ...args], environment, cwd)
-  const closed = new Promise<void>(resolve => child.once("close", () => resolve()))
+  const end = agentCloser(child)
   const pending = new Map<number, { resolve(value: Record<string, unknown>): void, reject(error: Error): void }>()
   let sequence = 0
   let failure: Error | undefined
@@ -117,14 +117,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
     async close() {
       signal?.removeEventListener("abort", abort)
       fail(new Error("Codex app-server closed"))
-      child.stdin.end()
-      const terminate = setTimeout(() => child.kill("SIGTERM"), 500)
-      const kill = setTimeout(() => child.kill("SIGKILL"), 2500)
-      try { await closed }
-      finally {
-        clearTimeout(terminate)
-        clearTimeout(kill)
-      }
+      await end()
     },
   }
 }
