@@ -163,7 +163,6 @@ export function missingDirectory(cwd: string) {
 }
 
 export function spawnAgent(command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
-  if (shutdown.interrupting) throw new Error("Cannot start an agent during SIGINT shutdown")
   const child = spawn(command, args, { cwd, env, windowsHide: true, detached: process.platform !== "win32" })
   child.once("error", error => {
     if (object(error).code !== "ENOENT") return
@@ -207,40 +206,49 @@ async function survivors(group: number) {
   return [...members].filter(([, parent]) => !members.has(parent)).map(([pid]) => pid)
 }
 
-// A background command started by a shell can inherit SIGINT ignored.
-// Use the normal bounded shutdown path before restoring default Ctrl+C
-// termination. Hosts with their own handlers control their own shutdown.
+// Agents have their own process group, so the terminal's Ctrl+C misses them.
 // Independently loaded copies must recognize the same library listener.
-const key = Symbol.for("ai-harnesses.process.shutdown.v1")
-interface Shutdown {
-  active: Set<() => Promise<void>>
-  interrupting: boolean
-  interrupt: () => Promise<void>
+const key = Symbol.for("ai-harnesses.process.interrupt.v2")
+interface Interrupts {
+  groups: Set<number>
+  interrupt: () => void
   listenerRemoved: (event: string | symbol) => void
   hostHandled?: boolean
 }
-const host: NodeJS.Process & { [key]?: Shutdown } = process
-const shutdown: Shutdown = host[key] ??= { active: new Set(), interrupting: false, interrupt, listenerRemoved }
-const { active } = shutdown
+const host: NodeJS.Process & { [key]?: Interrupts } = process
+const interrupts: Interrupts = host[key] ??= { groups: new Set(), interrupt, listenerRemoved }
+const { groups } = interrupts
 
 // Node removes a prepended once listener before calling it. Remember it
 // until synchronous signal dispatch finishes, even if it was the last one.
 function listenerRemoved(event: string | symbol) {
   if (event !== "SIGINT") return
-  shutdown.hostHandled = true
-  queueMicrotask(() => { shutdown.hostHandled = false })
+  interrupts.hostHandled = true
+  queueMicrotask(() => { interrupts.hostHandled = false })
 }
 
-async function interrupt() {
-  if (shutdown.interrupting || shutdown.hostHandled || process.listenerCount("SIGINT") > 1) return
-  shutdown.interrupting = true
-  try {
-    await Promise.allSettled([...active].map(close => close()))
-  } finally {
-    shutdown.interrupting = false
-    process.off("SIGINT", shutdown.interrupt)
-    if (!process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT")
+// Pass Ctrl+C on as the terminal would have, and step aside before any other
+// listener runs. signal-exit (in ora and inquirer) ends the host only when no
+// other listener is left, so waiting here for the agents would block both.
+function interrupt() {
+  const { hostHandled } = interrupts
+  process.off("SIGINT", interrupts.interrupt)
+  for (const group of groups) {
+    try { process.kill(-group, "SIGINT") }
+    catch { /* The agent may already have exited. */ }
   }
+  // Once the host is dead, this stops the agents that ignored Ctrl+C. A host that lives on cancels it.
+  const cleanup = spawn("/bin/sh", ["-c", 'sleep 2; kill -s TERM -- "$@"; sleep 2; kill -s KILL -- "$@"', "sh", ...[...groups].map(group => `-${group}`)], { detached: true, stdio: "ignore" })
+  cleanup.on("error", () => {})
+  if (!hostHandled && !process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT")
+  setImmediate(() => {
+    cleanup.kill()
+    listen()
+  })
+}
+
+function listen() {
+  if (groups.size && !process.listeners("SIGINT").includes(interrupts.interrupt)) process.prependListener("SIGINT", interrupts.interrupt)
 }
 
 export function agentCloser(child: ChildProcessWithoutNullStreams) {
@@ -276,26 +284,18 @@ export function agentCloser(child: ChildProcessWithoutNullStreams) {
     child.stderr.destroy()
   }
   let ending: Promise<void> | undefined
-  const close = () => ending ??= end()
   if (group) {
-    const stop = () => {
-      child.kill("SIGINT")
-      return close()
-    }
-    if (!active.size) {
-      process.on("removeListener", shutdown.listenerRemoved)
-      process.prependListener("SIGINT", shutdown.interrupt)
-    }
-    active.add(stop)
+    if (!groups.size) process.on("removeListener", interrupts.listenerRemoved)
+    groups.add(group)
+    listen()
     void closed.then(() => {
-      active.delete(stop)
-      if (!active.size) {
-        process.off("removeListener", shutdown.listenerRemoved)
-        if (!shutdown.interrupting) process.off("SIGINT", shutdown.interrupt)
-      }
+      groups.delete(group)
+      if (groups.size) return
+      process.off("removeListener", interrupts.listenerRemoved)
+      process.off("SIGINT", interrupts.interrupt)
     })
   }
-  return close
+  return () => ending ??= end()
 }
 
 export function launchProcess(options: InspectOptions, command: string, args: string[], cwd?: string) {
