@@ -217,7 +217,7 @@ interface Shutdown {
   interrupting: boolean
   interrupt: () => Promise<void>
 }
-const host = process as NodeJS.Process & { [key]?: Shutdown }
+const host: NodeJS.Process & { [key]?: Shutdown } = process
 const shutdown: Shutdown = host[key] ??= { active: new Set(), interrupting: false, interrupt }
 const { active } = shutdown
 
