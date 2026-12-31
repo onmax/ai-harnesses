@@ -228,8 +228,8 @@ function listenerRemoved(event: string | symbol) {
 }
 
 // Pass Ctrl+C on as the terminal would have, and step aside before any other
-// listener runs. signal-exit (in ora and inquirer) ends the host only when no
-// other listener is left, so waiting here for the agents would block both.
+// listener runs. signal-exit (in ora) ends the host only when no other
+// listener is left, so waiting here for the agents would block both.
 function interrupt() {
   const { hostHandled } = interrupts
   process.off("SIGINT", interrupts.interrupt)
@@ -237,8 +237,8 @@ function interrupt() {
     try { process.kill(-group, "SIGINT") }
     catch { /* The agent may already have exited. */ }
   }
-  // Once the host is dead, this stops the agents that ignored Ctrl+C. A host that lives on cancels it.
-  const cleanup = spawn("/bin/sh", ["-c", 'sleep 2; kill -s TERM -- "$@"; sleep 2; kill -s KILL -- "$@"', "sh", ...[...groups].map(group => `-${group}`)], { detached: true, stdio: "ignore" })
+  // The pipe closes when the host dies. This then stops the agents that ignored Ctrl+C. A host that lives on cancels it.
+  const cleanup = spawn("/bin/sh", ["-c", 'read _; sleep 2; kill -s TERM -- "$@"; sleep 2; kill -s KILL -- "$@"', "sh", ...[...groups].map(group => `-${group}`)], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
   cleanup.on("error", () => {})
   if (!hostHandled && !process.listenerCount("SIGINT")) process.kill(process.pid, "SIGINT")
   setImmediate(() => {

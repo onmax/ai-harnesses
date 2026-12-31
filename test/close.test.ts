@@ -3,7 +3,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { once } from "node:events"
-import { setTimeout as sleep } from "node:timers/promises"
 import { expect, test, vi, type TestContext } from "vitest"
 import { acp, claudeCode, codex, muse, opencode, pi, type HarnessOptions } from "../src/index.js"
 
@@ -97,7 +96,7 @@ async function interruptHost({ onTestFinished }: TestContext, script: string, se
   const shared = new URL("../src/shared.ts", import.meta.url)
   const host = spawn(process.execPath, ["--input-type=module", "-e", `
     import { spawnAgent, agentCloser } from ${JSON.stringify(shared.href)}
-    agentCloser(spawnAgent("/bin/sh", ["-c", ${JSON.stringify(script)}], process.env))
+    const close = agentCloser(spawnAgent("/bin/sh", ["-c", ${JSON.stringify(script)}], process.env))
     ${setup}
     process.getBuiltinModule("fs").writeFileSync("listening", "yes")
   `], { cwd, detached: true })
@@ -118,7 +117,7 @@ async function interruptHost({ onTestFinished }: TestContext, script: string, se
   return { exit, interrupt, pid, read }
 }
 
-// signal-exit, which ora and inquirer load, ends the host only when no other listener is left.
+// signal-exit, which ora loads, ends the host only when no other listener is left.
 const signalExit = `process.on("SIGINT", function last() {
   if (process.listenerCount("SIGINT") > 1) return
   process.off("SIGINT", last)
@@ -138,15 +137,30 @@ for (const [name, script, setup] of [
   }, 12000)
 }
 
+test.skipIf(process.platform === "win32").concurrent("a host busy after Ctrl+C keeps an agent that ignores it", async context => {
+  const { pid, read } = await interruptHost(context, "sleep 60 & echo $! > ready", `process.on("SIGINT", () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)
+    process.getBuiltinModule("fs").writeFileSync("done", "yes")
+  })`)
+  await vi.waitFor(() => read("done"), 8000)
+  expect(running(pid)).toBe(true)
+}, 15000)
+
 test.skipIf(process.platform === "win32").concurrent("every Ctrl+C reaches an agent behind a shell script while the host stays", async context => {
   const agent = `process.on("SIGINT", () => require("fs").appendFileSync("told", "SIGINT ")); setInterval(() => {}, 1000); require("fs").writeFileSync("ready", String(process.pid))`
-  const { interrupt, pid, read } = await interruptHost(context, `trap : INT; "${process.execPath}" -e '${agent}'; exit`, `process.on("SIGINT", () => {})`)
-  await vi.waitFor(async () => expect(await read("told")).toBe("SIGINT "), 5000)
+  const { exit, interrupt, read } = await interruptHost(context, `trap : INT; "${process.execPath}" -e '${agent}'; exit`, `
+    process.once("SIGINT", () => setTimeout(() => {
+      process.on("SIGINT", close)
+      process.getBuiltinModule("fs").writeFileSync("stays", "yes")
+    }))`)
+  await vi.waitFor(async () => {
+    await read("stays")
+    expect(await read("told")).toBe("SIGINT ")
+  }, 5000)
   interrupt()
   await vi.waitFor(async () => expect(await read("told")).toBe("SIGINT SIGINT "), 5000)
-  // Longer than the 2 s after which an agent without a host is stopped.
-  await sleep(2500)
-  expect(running(pid)).toBe(true)
+  // Nothing started for Ctrl+C keeps the host open after close.
+  expect(await exit).toEqual([0, null])
 }, 15000)
 
 test.skipIf(process.platform === "win32").concurrent("close leaves the host's other programs running", async context => {
