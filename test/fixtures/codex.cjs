@@ -7,6 +7,7 @@ const send = value => console.log(JSON.stringify(value))
 const threadId = "thread"
 const turnId = "active"
 const event = (method, params, id) => send({ id, method, params: { threadId, turnId, ...params } })
+const held = []
 const complete = status => event("turn/completed", { turn: { id: turnId, status } })
 
 log({ args: process.argv.slice(2), gateway: process.env.GATEWAY, home: process.env.CODEX_HOME })
@@ -15,7 +16,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   log(frame)
   const { id, method, params } = frame
   if (id === undefined) return
-  const reply = result => send({ id, result })
+  const reply = (result) => {
+    held.push({ id, result })
+    // "together" answers the account checks only once the models are requested too.
+    if (process.env.SCENARIO === "together" && method.startsWith("account/")) return
+    for (const answer of held.splice(0)) send(answer)
+  }
   switch (method) {
     case "initialize":
       if (process.env.SCENARIO === "disconnect") return process.exit(1)
