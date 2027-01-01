@@ -119,7 +119,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
           else {
             const full = previous.summary.map(parts => parts.join("")).join("\n")
             previous.summaryLen = full.length
-            const suffix = full.slice(previous.emittedLen)
+            const suffix = newText(full, previous.emittedLen)
             previous.emittedLen = full.length
             emitText(previous.frame.kind, key, suffix)
           }

@@ -106,7 +106,7 @@ export function count(value: unknown) {
  */
 export function newText(value: string, from: number) {
   const text = value.slice(from)
-  return from > 16_384 && text.length < 1024 ? text.split("").join("") : text
+  return from > text.length ? text.split("").join("") : text
 }
 
 export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspection {

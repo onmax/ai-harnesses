@@ -54,21 +54,39 @@ test("OpenCode reasoning events do not keep their snapshots alive", async () => 
   expect(bytes).toBeLessThan(5 * MIB)
 })
 
-test.each(["agentMessage", "reasoning"])("Muse %s events do not keep their snapshots alive", async kind => {
+test.each([
+  { kind: "agentMessage", updates: steps },
+  { kind: "reasoning", updates: steps },
+  { kind: "agentMessage", updates: steps.slice(0, 300).map(step => step.padEnd(1024, "x")) },
+])("Muse $kind events release snapshots with $updates.length updates", async ({ kind, updates }) => {
   const { events, bytes } = await retained(() => {
     const turn = museTurn("s1", "t1", async () => ({}), { settings: {}, environment: {} } as Parameters<typeof museTurn>[3])
     const received = collect(turn.handle.events)
     const send = (method: string, params: object) => turn.receive(parsed({ method, params: { sessionId: "s1", turnId: "t1", ...params } }))
     let text = ""
-    steps.forEach((delta, i) => {
+    updates.forEach((delta, i) => {
       text += delta
       send(i ? "item/updated" : "item/started", { item: { itemId: "m1", kind, status: "inProgress", revision: i + 1, text } })
     })
     send("turn/completed", { terminal: "completed" })
     return received
   })
-  expect(texts(events)).toEqual(steps)
+  expect(texts(events)).toEqual(updates)
   expect(events.at(-1)).toMatchObject({ type: "terminal", outcome: "completed" })
+  expect(bytes).toBeLessThan(5 * MIB)
+})
+
+test("Muse releases rebuilt summaries when an earlier slot grows", async () => {
+  const { events, bytes } = await retained(() => {
+    const turn = museTurn("s1", "t1", async () => ({}), { settings: {}, environment: {} } as Parameters<typeof museTurn>[3])
+    const received = collect(turn.handle.events)
+    const send = (method: string, params: object) => turn.receive(parsed({ method, params: { sessionId: "s1", turnId: "t1", ...params } }))
+    send("item/started", { item: { itemId: "m1", kind: "reasoning", status: "inProgress", revision: 1, summary: ["a", "b"] } })
+    for (const delta of steps) send("item/delta", { itemId: "m1", field: "summary.0", delta })
+    send("turn/completed", { terminal: "completed" })
+    return received
+  })
+  expect(texts(events)).toEqual(["a\nb", ...steps.map(delta => delta.slice(2) + "\nb")])
   expect(bytes).toBeLessThan(5 * MIB)
 })
 
