@@ -65,10 +65,22 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     && paths.every(path => insideWorkspace(options.cwd, path, call.kind === "move"))
 }
 
+type PermissionCall = RequestPermissionRequest["toolCall"]
+
+function permissionFields(call: PermissionCall, previous?: PermissionCall): PermissionCall {
+  return {
+    toolCallId: call.toolCallId,
+    kind: call.kind ?? previous?.kind,
+    rawInput: call.rawInput ?? previous?.rawInput,
+    locations: call.locations ?? previous?.locations,
+    content: call.content ?? previous?.content,
+  }
+}
+
 export function acpEvents(options: OpenOptions) {
   const queue = eventQueue()
   const { emit } = queue
-  const tools = new Map<string, { name: string, title?: string, input: unknown }>()
+  const tools = new Map<string, { name: string, title?: string, input: unknown, call: PermissionCall }>()
   const pending = new Set<string>()
   let cancelled = false
   let message = crypto.randomUUID()
@@ -105,7 +117,7 @@ export function acpEvents(options: OpenOptions) {
             error: update.status === "failed" ? string(update.rawOutput) ?? tool.title ?? "Tool failed" : undefined })
           tools.delete(id)
         }
-        else tools.set(id, tool)
+        else tools.set(id, { ...tool, call: permissionFields(update, previous?.call) })
         break
       }
       case "plan": case "plan_update": case "plan_removed":
@@ -125,7 +137,10 @@ export function acpEvents(options: OpenOptions) {
   }
 
   async function permission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
-    const { toolCall } = request
+    const previous = tools.get(request.toolCall.toolCallId)
+    const fields = permissionFields(request.toolCall, previous?.call)
+    const toolCall = { ...request.toolCall, ...fields }
+    if (previous) previous.call = fields
     const id = crypto.randomUUID()
     const cancel = { outcome: { outcome: "cancelled" as const } }
     if (cancelled || queue.done) return cancel

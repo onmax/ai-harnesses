@@ -274,6 +274,15 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect(await request("move", undefined, [{ path: "src/file" }])).toBe("deny")
   expect(await request("move", { path: "src/file" })).toBe("deny")
   expect(await request("move", { path: "src/file", destination: "src/new", to: "src/other" })).toBe("deny")
+  const diff = { type: "diff" as const, path: "target", newText: "", changes: [
+    { operation: "move" as const, oldPath: "target", path: "new" },
+    { operation: "move" as const, oldPath: "new", path: "other" },
+  ] }
+  turn.update({ sessionUpdate: "tool_call", toolCallId: "t", title: "Edit", kind: "edit", content: [diff] })
+  turn.update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" })
+  expect(await request("edit", { path: "target" })).toBe("deny")
+  turn.update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" })
+  expect(await request("edit", { path: "target" })).toBe("allow")
 })
 
 test("starts fresh only for Gemini's missing project session response", async () => {
