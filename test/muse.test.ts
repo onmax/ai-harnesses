@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test } from "vitest"
 import { muse } from "../src/muse.js"
+import { museTurn } from "../src/muse-turn.js"
 import { collect } from "./fixtures/events.js"
 
 async function fixture(mcp = true) {
@@ -106,4 +107,40 @@ test("Muse stops on close while the handshake is pending", async () => {
   const agent = muse({ ...options, onConnect(connection) { closing = connection.close() } })
   await expect(agent.open()).rejects.toThrow("muse closed")
   await closing
+})
+
+test("Muse reports output that it only streamed, unless the finished item has its own", async () => {
+  const turn = museTurn("s", "t", async () => ({}), {
+    cwd: "", threadId: "t", settings: {}, environment: {}, runtimeMode: "approval-required", onConnect() {},
+  })
+  const send = (method: string, params: object) => turn.receive({ method, params: { sessionId: "s", turnId: "t", ...params } })
+  const tool = (itemId: string, updates: object[], final: object) => {
+    const item = { itemId, kind: "userShell", commandText: "ls" }
+    send("item/started", { item: { ...item, status: "inProgress", revision: 1 } })
+    for (const update of updates) {
+      if ("delta" in update) send("item/delta", { itemId, ...update })
+      else send("item/updated", { item: { ...item, status: "inProgress", ...update } })
+    }
+    send("item/completed", { item: { ...item, status: "completed", revision: 9, ...final } })
+  }
+  const deltas = [{ field: "visibleOutput", delta: "a\n" }, { field: "output", delta: "b\n" }]
+  tool("streamed", deltas, {})
+  tool("updated", [...deltas, { revision: 2 }, { field: "output", delta: "c\n" }], {})
+  tool("repeated", [...deltas, { revision: 2, visibleOutput: "a\nb\n" }, { field: "output", delta: "c\n" }], {})
+  tool("emptied", [...deltas, { revision: 2, visibleOutput: "" }, { field: "output", delta: "c\n" }], {})
+  tool("empty", [...deltas, { revision: 2, visibleOutput: "" }], {})
+  tool("not text", [{ field: "output", delta: { a: 1 } }, { field: "output", delta: null }], {})
+  tool("again", deltas, {})
+  send("item/started", { item: { itemId: "again", kind: "userShell", commandText: "ls", status: "inProgress", revision: 10 } })
+  send("item/delta", { itemId: "again", field: "output", delta: "c\n" })
+  send("item/completed", { item: { itemId: "again", kind: "userShell", commandText: "ls", status: "completed", revision: 11 } })
+  tool("final", deltas, { visibleOutput: "all" })
+  tool("result", deltas, { result: { matches: 3 } })
+  tool("silent", [], {})
+  send("turn/completed", { terminal: "completed" })
+  const ends = (await collect(turn.queue.events)).flatMap(event => event.type === "tool-end" ? [[event.id, event.output]] : [])
+  expect(ends).toEqual([
+    ["streamed", "a\nb\n"], ["updated", "a\nb\nc\n"], ["repeated", "a\nb\nc\n"], ["emptied", "c\n"], ["empty", ""], ["not text", undefined],
+    ["again", "a\nb\n"], ["again", "c\n"], ["final", "all"], ["result", { matches: 3 }], ["silent", undefined],
+  ])
 })

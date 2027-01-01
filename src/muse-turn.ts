@@ -54,6 +54,7 @@ interface ItemState {
   hasText: boolean
   summary?: string[][]
   summaryLen: number
+  output?: string
 }
 
 export function museTurn(sessionId: string, id: string, command: Command, options: OpenOptions) {
@@ -140,6 +141,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
         return
       }
       if (field === "visibleOutput" || field === "output") {
+        if (typeof delta.delta === "string") previous.output = (previous.output ?? "") + delta.delta
         emit({ type: "data", id: key, kind: "item/delta", value: delta.delta })
       }
       return
@@ -149,12 +151,16 @@ export function museTurn(sessionId: string, id: string, command: Command, option
     const summaryVal = Array.isArray(item.summary) ? item.summary.join("\n") : undefined
     const fullText = textVal ?? summaryVal ?? string(item.fallbackText) ?? ""
     const prevEmitted = previous?.emittedLen ?? 0
+    // An empty snapshot is a value too, and a finished item that starts again has no output yet.
+    const output = typeof item.visibleOutput === "string" ? item.visibleOutput
+      : previous?.frame.status === "inProgress" ? previous.output : undefined
     items.set(key, {
       frame: item,
       emittedLen: fullText.length,
       textLen: textVal?.length ?? 0,
       hasText: textVal !== undefined,
       summaryLen: summaryVal?.length ?? 0,
+      output,
     })
     if (item.kind === "agentMessage" || item.kind === "reasoning") {
       emitText(item.kind, key, fullText.slice(prevEmitted))
@@ -170,7 +176,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
       if (item.status !== "inProgress" && (!previous || previous.frame.status === "inProgress")) {
         emit({
           type: "tool-end", id: key, name, input, durationMs: count(item.durationMs),
-          output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText,
+          output: item.visibleOutput ?? item.result ?? item.text ?? item.fallbackText ?? output,
           error: item.status === "completed" ? undefined : string(item.failureReason) ?? "Muse tool failed",
         })
       }
