@@ -45,16 +45,20 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     ...keys.flatMap(key => key in input ? [input[key]] : []),
   ]
   const movePaths: unknown[] = []
+  let changeCount = 0
   for (const part of call.content ?? []) {
     if (part.type !== "diff") continue
     paths.push(part.path)
     const changes = object(part).changes
+    changeCount += Array.isArray(changes) && changes.length ? changes.length : 1
     if (Array.isArray(changes)) for (const item of changes) {
       const change = object(item)
       if (change.operation === "move") movePaths.push(change.oldPath, change.path)
       else paths.push(change.path)
     }
   }
+  // A rename can redirect later paths through a relocated relative symlink.
+  if (changeCount > 1 && (call.kind === "move" || movePaths.length)) return false
   const count = paths.length + movePaths.length
   return count > 0 && count <= 256
     && movePaths.every(path => insideWorkspace(options.cwd, path, true))
