@@ -4,7 +4,7 @@
  */
 import { Readable, Writable } from "node:stream"
 import type { ClientContext, InitializeResponse, NewSessionResponse, PromptRequest, PromptResponse } from "@agentclientprotocol/sdk/unstable"
-import { acpEvents } from "./acp-events.js"
+import { acpEvents, preserveDiffChanges } from "./acp-events.js"
 import { acpLaunch, unrestricted, type AcpProfile } from "./acp-launch.js"
 import { mcpServers } from "./acp-mcp.js"
 import { steerAcp } from "./acp-steering.js"
@@ -38,7 +38,7 @@ async function connect(profile: AcpProfile, options: InspectOptions, open?: Open
       return current.elicitation(params)
     })
   const stream = ndJsonStream(Writable.toWeb(process.child.stdin), Readable.toWeb(process.child.stdout) as ReadableStream<Uint8Array>)
-  const connection = app.connect(stream)
+  const connection = app.connect({ writable: stream.writable, readable: preserveDiffChanges(stream.readable) })
   const { agent } = connection
   let closed = false
   function startupError(error: unknown, init?: InitializeResponse) {
