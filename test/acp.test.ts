@@ -284,10 +284,11 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const turn = acpEvents({
     cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
   })
-  const request = async (kind: "edit" | "move" | "delete", rawInput?: unknown, locations?: { path: string }[], moves?: { oldPath: string, path: string }[]) => {
+  let sequence = 0
+  const request = async (kind: "edit" | "move" | "delete" | undefined, rawInput?: unknown, locations?: { path: string }[], moves?: { oldPath: string, path: string }[], toolCallId = String(++sequence)) => {
     const content = moves && [{ type: "diff" as const, path: "target", newText: "", changes: moves.map(move => ({ operation: "move" as const, ...move })) }]
     const { outcome } = await turn.permission({
-      sessionId: "session", toolCall: { kind, toolCallId: "t", rawInput, locations, content },
+      sessionId: "session", toolCall: { kind, toolCallId, rawInput, locations, content },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
     })
     return outcome.outcome === "selected" && outcome.optionId
@@ -308,9 +309,16 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect(await request("delete", { path: "target" })).toBe("allow")
   expect(await request("delete", { path: link })).toBe("deny")
   expect(await request("edit", { oldPath: link, newPath: "new" })).toBe("deny")
+  const outsideMove = [{ oldPath: "target", path: "../outside" }]
+  expect(await request("edit", { path: "target" }, undefined, outsideMove, "retry")).toBe("deny")
+  expect(await request("edit", { path: "target" }, undefined, undefined, "retry")).toBe("deny")
+  turn.update({ sessionUpdate: "tool_call_update", toolCallId: "retry", status: "failed" })
+  expect(await request("edit", { path: "target" }, undefined, undefined, "retry")).toBe("allow")
+  turn.update({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read", kind: "read" })
+  expect(await request(undefined, undefined, undefined, outsideMove, "read")).toBe("deny")
   const deletion = { type: "diff" as const, path: "target", newText: "", changes: [{ operation: "delete", path: link }] }
   turn.update({ sessionUpdate: "tool_call", toolCallId: "t", title: "Delete", kind: "edit", content: [deletion] })
-  expect(await request("edit")).toBe("deny")
+  expect(await request("edit", undefined, undefined, undefined, "t")).toBe("deny")
   turn.update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" })
   const editMove = (oldPath: string, path: string) => request("edit", undefined, undefined, [{ oldPath, path }])
   expect(await editMove("target", "new")).toBe("allow")
@@ -343,9 +351,9 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   ] }
   turn.update({ sessionUpdate: "tool_call", toolCallId: "t", title: "Edit", kind: "edit", content: [diff] })
   turn.update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "in_progress" })
-  expect(await request("edit", { path: "target" })).toBe("deny")
+  expect(await request("edit", { path: "target" }, undefined, undefined, "t")).toBe("deny")
   turn.update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" })
-  expect(await request("edit", { path: "target" })).toBe("allow")
+  expect(await request("edit", { path: "target" }, undefined, undefined, "t")).toBe("allow")
 })
 
 test("starts fresh only for Gemini's missing project session response", async () => {

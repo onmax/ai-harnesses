@@ -55,10 +55,11 @@ const movePairs = [["path", "destination"], ["source", "destination"], ["oldPath
 
 function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolCall"]) {
   if (unrestricted(options)) return true
-  if (["read", "search", "think"].includes(call.kind ?? "")) return true
-  if (options.runtimeMode !== "auto-accept-edits" || options.sandboxPolicy || !["edit", "delete", "move"].includes(call.kind ?? "")) return false
   const input = object(call.rawInput)
-  let hasMove = call.kind === "move" || ["source", "destination", "from", "to", "oldPath", "newPath"].some(key => key in input)
+  const moveInput = ["source", "destination", "from", "to", "oldPath", "newPath"].some(key => key in input)
+  if (["read", "search", "think"].includes(call.kind ?? "")) return !moveInput && !reportedDiffs(call).length
+  if (options.runtimeMode !== "auto-accept-edits" || options.sandboxPolicy || !["edit", "delete", "move"].includes(call.kind ?? "")) return false
+  let hasMove = call.kind === "move" || moveInput
   const keys = hasMove
     ? movePairs.find(pair => Object.keys(input).length === pair.length && pair.every(key => key in input))
     : ["path", "filePath", "file_path"]
@@ -127,7 +128,8 @@ function permissionFields(call: PermissionCall, previous?: PermissionFields): Pe
 export function acpEvents(options: OpenOptions) {
   const queue = eventQueue()
   const { emit } = queue
-  const tools = new Map<string, { name: string, title?: string, input: unknown, call: PermissionFields }>()
+  const tools = new Map<string, { name: string, title?: string, input: unknown }>()
+  const permissions = new Map<string, PermissionFields>()
   const pending = new Set<string>()
   let cancelled = false
   let message = crypto.randomUUID()
@@ -163,8 +165,12 @@ export function acpEvents(options: OpenOptions) {
           emit({ type: "tool-end", id, ...tool, output: update.rawOutput ?? update.content,
             error: update.status === "failed" ? string(update.rawOutput) ?? tool.title ?? "Tool failed" : undefined })
           tools.delete(id)
+          permissions.delete(id)
         }
-        else tools.set(id, { ...tool, call: permissionFields(update, previous?.call) })
+        else {
+          tools.set(id, tool)
+          permissions.set(id, permissionFields(update, permissions.get(id)))
+        }
         break
       }
       case "plan": case "plan_update": case "plan_removed":
@@ -184,10 +190,9 @@ export function acpEvents(options: OpenOptions) {
   }
 
   async function permission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
-    const previous = tools.get(request.toolCall.toolCallId)
-    const fields = permissionFields(request.toolCall, previous?.call)
+    const fields = permissionFields(request.toolCall, permissions.get(request.toolCall.toolCallId))
     const toolCall = { ...request.toolCall, ...fields }
-    if (previous) previous.call = fields
+    permissions.set(fields.toolCallId, fields)
     const id = crypto.randomUUID()
     const cancel = { outcome: { outcome: "cancelled" as const } }
     if (cancelled || queue.done) return cancel
