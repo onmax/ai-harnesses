@@ -50,6 +50,7 @@ async function forward(line) {
     if (response.status === 202 || !response.body) return
     const deliver = message => {
       if (message.id === request.id && !message.method) {
+        if (message.jsonrpc !== "2.0" || !("result" in message || "error" in message)) return
         if (answered) return
         answered = true
       }
