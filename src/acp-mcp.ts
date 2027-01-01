@@ -48,16 +48,29 @@ async function forward(line) {
     const session = response.headers.get("mcp-session-id")
     if (session) headers["mcp-session-id"] = session
     if (response.status === 202 || !response.body) return
+    let incomplete = false
     const deliver = message => {
       if (message.id === request.id && !message.method) {
-        if (message.jsonrpc !== "2.0" || !("result" in message || "error" in message)) return
         if (answered) return
+        const valid = "error" in message
+          ? !("result" in message) && Number.isInteger(message.error?.code) && typeof message.error?.message === "string"
+          : "result" in message
+        if (message.jsonrpc !== "2.0" || !valid) {
+          incomplete = true
+          return
+        }
         answered = true
       }
       if (request.method === "initialize" && message.result?.protocolVersion) headers["mcp-protocol-version"] = message.result.protocolVersion
       console.log(JSON.stringify(message))
     }
-    if (!type.includes("text/event-stream")) return deliver(await response.json())
+    const finish = () => {
+      if (incomplete && !answered) throw new Error("Incomplete JSON-RPC response")
+    }
+    if (!type.includes("text/event-stream")) {
+      deliver(await response.json())
+      return finish()
+    }
     const input = text(response.body)
     const data = []
     const flush = () => {
@@ -71,6 +84,7 @@ async function forward(line) {
         if (line === "") flush()
       }
       flush()
+      finish()
     } finally { input.destroy() }
   } catch (error) {
     if (request.id !== undefined && !answered) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }))

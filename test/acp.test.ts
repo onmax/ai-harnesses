@@ -139,16 +139,19 @@ test.each([
   { eol: "\r\n", malformed: false },
   { eol: "\n", malformed: false, last: "" },
   { eol: "\n", malformed: false, last: "", prefix: 'data: {"jsonrpc":"2.0","id":1}\n\n' },
+  { eol: "\n", malformed: false, last: "", prefix: 'data: {"jsonrpc":"2.0","id":1,"error":{}}\n\n' },
+  { eol: "\n", malformed: true, last: "", incomplete: true },
   { eol: "\n", malformed: true, last: "" },
   { eol: "\n", malformed: false, last: "\n\ndata:" },
   { eol: "\n", malformed: false, last: '\n\ndata: {"jsonrpc":"2.0","id":1' },
   { eol: "\n", malformed: false, last: '\n\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}' },
   { eol: "\n", malformed: true },
-])("runs the stdio bridge with SSE %j", async ({ eol, malformed, prefix = "", last = eol + eol }) => {
+])("runs the stdio bridge with SSE %j", async ({ eol, malformed, incomplete = false, prefix = "", last = eol + eol }) => {
   const server = createServer((request, response) => {
     if (request.headers.authorization !== "Bearer fixture") return response.writeHead(401).end()
     response.writeHead(200, { "content-type": "text/event-stream" })
     if (malformed) {
+      if (incomplete) return response.end('data: {"jsonrpc":"2.0","id":1}')
       if (last === "") return response.end('data: {"jsonrpc":"2.0","id":1')
       response.write("data: bad-json\n\n")
       return
