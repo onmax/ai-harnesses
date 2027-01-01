@@ -5,7 +5,7 @@
  */
 import { lstat, mkdir, readdir, readlink, realpath, symlink, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { string, type InspectOptions } from "./shared.js"
 import type { CodexLaunch } from "./codex-rpc.js"
 
@@ -19,6 +19,21 @@ function missing(error: unknown) {
   if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error
 }
 
+async function link(from: string, to: string, directory: boolean) {
+  for (;;) {
+    const current = await readlink(to).catch(missing)
+    if (current !== undefined) {
+      if (resolve(dirname(to), current) === from) return
+      await unlink(to).catch(missing)
+    }
+    try { return await symlink(from, to, directory ? "junction" : "file") }
+    catch (error) {
+      // Another session starting at the same time got here first. Look at its link.
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error
+    }
+  }
+}
+
 async function linkSharedHome(home: string, shadow: string) {
   const create = (path: string) => mkdir(path, { recursive: true, mode: 0o700 })
   await Promise.all([create(home), create(shadow)])
@@ -26,26 +41,20 @@ async function linkSharedHome(home: string, shadow: string) {
   if (shared === target) throw new Error("Codex shadow home must be different from the shared home")
   const auth = await lstat(join(target, "auth.json")).catch(missing)
   if (auth && (!auth.isFile() || auth.nlink > 1)) throw new Error("Codex shadow auth.json must be a private file")
+  const entries = new Map((await readdir(shared, { withFileTypes: true })).map(entry => [entry.name, entry.isDirectory()]))
+  for (const name of sharedDirectories) entries.set(name, true)
+  const links = [...entries].filter(([name]) => !local.has(name) && join(shared, name) !== target)
+  // Check every entry before changing any, so a conflict leaves the shadow home as it was.
+  for (const [name] of links) {
+    const existing = await lstat(join(target, name)).catch(missing)
+    if (existing && !existing.isSymbolicLink()) throw new Error("Conflicting Codex shadow home entry: " + name)
+  }
   for (const name of ["models_cache.json", "auth.lock"]) {
     const path = join(target, name)
-    if ((await lstat(path).catch(missing))?.isSymbolicLink()) await unlink(path)
+    if ((await lstat(path).catch(missing))?.isSymbolicLink()) await unlink(path).catch(missing)
   }
   await Promise.all(sharedDirectories.map(name => create(join(shared, name))))
-  for (const entry of await readdir(shared, { withFileTypes: true })) {
-    const from = join(shared, entry.name)
-    if (local.has(entry.name) || from === target) continue
-    const to = join(target, entry.name)
-    const existing = await lstat(to).catch(missing)
-    if (existing) {
-      if (!existing.isSymbolicLink()) throw new Error("Conflicting Codex shadow home entry: " + entry.name)
-      if (resolve(target, await readlink(to)) === from) continue
-      await unlink(to)
-    }
-    try { await symlink(from, to, entry.isDirectory() ? "junction" : "file") }
-    catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "EEXIST") || resolve(target, await readlink(to)) !== from) throw error
-    }
-  }
+  for (const [name, directory] of links) await link(join(shared, name), join(target, name), directory)
 }
 
 export async function codexLaunch(options: InspectOptions): Promise<CodexLaunch> {
