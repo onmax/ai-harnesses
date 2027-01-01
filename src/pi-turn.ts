@@ -3,7 +3,7 @@
  * turn. Extension dialogs use native request IDs and can precede acceptance.
  */
 import type { Turn } from "./index.js"
-import { count, eventQueue, object, string, type EventQueue } from "./shared.js"
+import { count, eventQueue, newText, object, string, type EventQueue } from "./shared.js"
 import type { Frame, StdioRpc } from "./stdio-rpc.js"
 
 async function dialog(queue: EventQueue, rpc: StdioRpc, frame: Frame, unattended: boolean) {
@@ -49,7 +49,7 @@ export function piTurn(rpc: StdioRpc, text: string, images: object[], unattended
   function content(index: number, thinking: boolean, value: unknown, snapshot = false) {
     if (typeof value !== "string") return
     const previous = streamed.get(index) ?? 0
-    const text = snapshot ? value.slice(previous) : value
+    const text = snapshot ? newText(value, previous) : value
     if (!text) return
     streamed.set(index, previous + text.length)
     const messageId = `${id}:${sequence}`
