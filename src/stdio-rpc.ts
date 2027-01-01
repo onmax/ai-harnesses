@@ -3,7 +3,7 @@
  * immediately, including requests that arrive before a command is acknowledged.
  * A lost reply leaves command ownership uncertain, so close on timeout.
  */
-import { createInterface } from "node:readline"
+import { jsonLines } from "./json-lines.js"
 import { invalidReply, launchProcess, object, string, type EventQueue, type InspectOptions } from "./shared.js"
 
 export type Frame = Record<string, unknown>
@@ -28,10 +28,8 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
     process.child.stdin.write(JSON.stringify(frame) + "\n")
   }
   void process.spawned.catch(fail)
-  const lines = createInterface({ input: process.child.stdout, crlfDelay: Infinity })
-  lines.on("error", fail)
-  lines.on("close", () => fail(new Error(`${provider} disconnected. Run ${command} in a terminal to check for startup errors.`)))
-  lines.on("line", line => {
+  process.child.stdout.on("error", fail)
+  jsonLines(process.child.stdout, line => {
     if (failure || !line.trim()) return
     try {
       const frame = object(JSON.parse(line))
@@ -64,7 +62,7 @@ export function stdioRpc(options: InspectOptions, provider: "pi" | "muse", args:
       if (provider === "pi" && error instanceof SyntaxError) return
       fail(invalidReply(error, provider))
     }
-  })
+  }, () => fail(new Error(`${provider} disconnected. Run ${command} in a terminal to check for startup errors.`)))
   return {
     send,
     begin(turn: NonNullable<typeof active>) {
