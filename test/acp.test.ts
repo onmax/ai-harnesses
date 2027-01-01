@@ -233,9 +233,10 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const turn = acpEvents({
     cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
   })
-  const request = async (kind: "edit" | "move", rawInput?: unknown, locations?: { path: string }[]) => {
+  const request = async (kind: "edit" | "move", rawInput?: unknown, locations?: { path: string }[], move?: { oldPath: string, path: string }) => {
+    const content = move && [{ type: "diff" as const, path: move.path, newText: "", changes: [{ operation: "move" as const, ...move }] }]
     const { outcome } = await turn.permission({
-      sessionId: "session", toolCall: { kind, toolCallId: "t", rawInput, locations },
+      sessionId: "session", toolCall: { kind, toolCallId: "t", rawInput, locations, content },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
     })
     return outcome.outcome === "selected" && outcome.optionId
@@ -252,6 +253,10 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const link = join(outside.cwd, "link")
   await writeFile(join(cwd, "target"), "")
   await symlink(join(cwd, "target"), link)
+  const editMove = (oldPath: string, path: string) => request("edit", undefined, undefined, { oldPath, path })
+  expect(await editMove("target", "new")).toBe("allow")
+  expect(await editMove(link, "new")).toBe("deny")
+  expect(await editMove("target", link)).toBe("deny")
   expect(await request("move", { from: link, to: "new" })).toBe("deny")
   expect(await request("move", { from: "target", to: link })).toBe("deny")
   if (process.platform !== "win32") {

@@ -44,17 +44,21 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     ...(call.locations ?? []).map(location => location.path),
     ...keys.flatMap(key => key in input ? [input[key]] : []),
   ]
+  const movePaths: unknown[] = []
   for (const part of call.content ?? []) {
     if (part.type !== "diff") continue
     paths.push(part.path)
     const changes = object(part).changes
     if (Array.isArray(changes)) for (const item of changes) {
       const change = object(item)
-      paths.push(change.path)
-      if (change.operation === "move") paths.push(change.oldPath)
+      if (change.operation === "move") movePaths.push(change.oldPath, change.path)
+      else paths.push(change.path)
     }
   }
-  return paths.length > 0 && paths.length <= 256 && paths.every(path => insideWorkspace(options.cwd, path, call.kind === "move"))
+  const count = paths.length + movePaths.length
+  return count > 0 && count <= 256
+    && movePaths.every(path => insideWorkspace(options.cwd, path, true))
+    && paths.every(path => insideWorkspace(options.cwd, path, call.kind === "move"))
 }
 
 export function acpEvents(options: OpenOptions) {
