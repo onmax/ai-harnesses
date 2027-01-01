@@ -1,8 +1,9 @@
-import { access, copyFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { access, copyFile, chmod, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it } from "vitest"
 import { collect } from "./fixtures/events.js"
+import { codexLaunch } from "../src/codex-home.js"
 import { codex, getHarness, nativeCodex } from "../src/index.ts"
 
 const cleanup: Array<() => Promise<void>> = []
@@ -182,6 +183,33 @@ test("rejects account aliases, credential links and home conflicts without spawn
   await expect(open(shadowHomePath)).rejects.toThrow("Conflicting")
   expect(await readFile(join(shadowHomePath, "sessions"), "utf8")).toBe("keep")
   await expect(access(options.environment.LOG)).rejects.toMatchObject({ code: "ENOENT" })
+})
+
+async function staleShadowHome() {
+  const { options } = await fixture()
+  const homePath = join(options.cwd, "shared")
+  const shadowHomePath = join(options.cwd, "shadow")
+  await Promise.all([homePath, shadowHomePath].map(path => mkdir(path)))
+  const names = Array.from({ length: 20 }, (_, index) => `file-${index}`)
+  for (const name of names) {
+    await writeFile(join(homePath, name), name)
+    await symlink(join("moved", name), join(shadowHomePath, name))
+  }
+  return { names, shadowHomePath, launch: () => codexLaunch({ ...options, settings: { homePath, shadowHomePath } }) }
+}
+
+test("leaves the shadow home as it was when one of its files conflicts", async () => {
+  const { names, shadowHomePath, launch } = await staleShadowHome()
+  await writeFile(join(shadowHomePath, "sessions"), "keep")
+  await expect(launch()).rejects.toThrow("Conflicting")
+  expect((await readdir(shadowHomePath)).sort()).toEqual([...names, "sessions"].sort())
+  for (const name of names) expect(await readlink(join(shadowHomePath, name))).toBe(join("moved", name))
+})
+
+test("repairs a shadow home that several sessions open at once", async () => {
+  const { names, shadowHomePath, launch } = await staleShadowHome()
+  await Promise.all(Array.from({ length: 8 }, launch))
+  for (const name of names) expect(await readFile(join(shadowHomePath, name), "utf8")).toBe(name)
 })
 
 test.each([
