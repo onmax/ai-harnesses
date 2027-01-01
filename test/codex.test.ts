@@ -48,6 +48,14 @@ test("inspects auth, quota windows and model names without starting a thread", a
   expect((await frames()).map(frame => frame.method)).not.toContain("thread/start")
 })
 
+test("asks for the account, limits and models at once", async () => {
+  const { options } = await fixture("together")
+  expect(await nativeCodex.inspect(options)).toMatchObject({
+    auth: { status: "authenticated" }, models: [{ slug: "fixture" }, { slug: "other" }],
+    usageLimits: { windows: [{ kind: "session", usedPercent: 35 }, { kind: "weekly", usedPercent: 100 }] },
+  })
+})
+
 test("passes inline images, MCP headers and Skill roots and steers only the current turn", async () => {
   const { options, frames } = await fixture()
   const session = await nativeCodex.open({
