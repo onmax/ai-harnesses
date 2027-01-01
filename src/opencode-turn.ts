@@ -17,38 +17,29 @@ async function readFrames(
   const decoder = new TextDecoder()
   const data: string[] = []
   const newline = /\r\n?|\n/g
-  let buffer = ""
+  let partial = ""
   let skipLf = false
   try {
     for (;;) {
       const { done, value } = await reader.read()
       const text = done ? decoder.decode() : decoder.decode(value, { stream: true })
       if (!text && !done) continue
-      newline.lastIndex = buffer.length
-      buffer += text
       let start = skipLf && text.startsWith("\n") ? 1 : 0
-      if (start) newline.lastIndex = start
+      newline.lastIndex = start
       skipLf = text.endsWith("\r")
-      for (let match = newline.exec(buffer); match; match = newline.exec(buffer)) {
-        const end = match.index
-        if (end === start) {
-          if (data.length) {
-            const payload = data.length === 1 ? data[0] : data.join("\n")
-            data.length = 0
-            if (payload && onFrame(object(JSON.parse(payload)))) return
-          }
-        }
-        else if (
-          end - start >= 5
-          && buffer.charCodeAt(start) === 100
-          && buffer.startsWith("data:", start)
-        ) {
-          const offset = start + (buffer.charCodeAt(start + 5) === 32 ? 6 : 5)
-          data.push(buffer.slice(offset, end))
-        }
+      // Search only the new text, so a large event costs the same in any number of chunks.
+      for (let match = newline.exec(text); match; match = newline.exec(text)) {
+        const line = partial + text.slice(start, match.index)
+        partial = ""
         start = newline.lastIndex
+        if (line.startsWith("data:")) data.push(line.slice(line[5] === " " ? 6 : 5))
+        else if (!line && data.length) {
+          const payload = data.length === 1 ? data[0] : data.join("\n")
+          data.length = 0
+          if (payload && onFrame(object(JSON.parse(payload)))) return
+        }
       }
-      if (start) buffer = buffer.slice(start)
+      partial += text.slice(start)
       if (done) break
     }
   }
