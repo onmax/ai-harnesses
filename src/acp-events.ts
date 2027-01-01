@@ -26,14 +26,21 @@ function insideWorkspace(cwd: string, value: unknown) {
   }
 }
 
+// The locations of a move can name only its source, so its input must be exactly one of these pairs.
+const movePairs = [["path", "destination"], ["source", "destination"], ["oldPath", "newPath"], ["oldPath", "path"], ["from", "to"]]
+
 function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolCall"]) {
   if (unrestricted(options)) return true
   if (["read", "search", "think"].includes(call.kind ?? "")) return true
   if (options.runtimeMode !== "auto-accept-edits" || options.sandboxPolicy || !["edit", "delete", "move"].includes(call.kind ?? "")) return false
   const input = object(call.rawInput)
+  const keys = call.kind === "move"
+    ? movePairs.find(pair => Object.keys(input).length === pair.length && pair.every(key => key in input))
+    : ["path", "filePath", "file_path", "oldPath", "newPath"]
+  if (!keys) return false
   const paths = [
     ...(call.locations ?? []).map(location => location.path),
-    ...["path", "filePath", "file_path", "oldPath", "newPath"].flatMap(key => key in input ? [input[key]] : []),
+    ...keys.flatMap(key => key in input ? [input[key]] : []),
   ]
   for (const part of call.content ?? []) {
     if (part.type !== "diff") continue

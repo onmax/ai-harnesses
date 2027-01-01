@@ -233,12 +233,25 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const turn = acpEvents({
     cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
   })
-  const edit = (path: string) => turn.permission({
-    sessionId: "session", toolCall: { kind: "edit", toolCallId: "t", rawInput: { path } },
-    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
-  })
-  expect((await edit("src/file")).outcome).toMatchObject({ optionId: "allow" })
-  expect((await edit("../outside")).outcome).toMatchObject({ optionId: "deny" })
+  const request = async (kind: "edit" | "move", rawInput?: unknown, locations?: { path: string }[]) => {
+    const { outcome } = await turn.permission({
+      sessionId: "session", toolCall: { kind, toolCallId: "t", rawInput, locations },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
+    })
+    return outcome.outcome === "selected" && outcome.optionId
+  }
+  expect(await request("edit", { path: "src/file" })).toBe("allow")
+  expect(await request("edit", { path: "../outside" })).toBe("deny")
+  for (const [from, to] of [["path", "destination"], ["source", "destination"], ["oldPath", "newPath"], ["oldPath", "path"], ["from", "to"]]) {
+    expect(await request("move", { [from]: "src/file", [to]: "src/new" })).toBe("allow")
+    expect(await request("move", { [from]: "src/file", [to]: "../outside" })).toBe("deny")
+    expect(await request("move", { [from]: "../outside", [to]: "src/new" })).toBe("deny")
+  }
+  expect(await request("move", { oldPath: "src/file", newPath: "src/new" }, [{ path: "../outside" }])).toBe("deny")
+  // Without one clear pair of paths, the destination is unknown.
+  expect(await request("move", undefined, [{ path: "src/file" }])).toBe("deny")
+  expect(await request("move", { path: "src/file" })).toBe("deny")
+  expect(await request("move", { path: "src/file", destination: "src/new", to: "src/other" })).toBe("deny")
 })
 
 test("starts fresh only for Gemini's missing project session response", async () => {
