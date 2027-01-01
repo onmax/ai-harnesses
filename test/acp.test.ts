@@ -332,6 +332,10 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect(await request("edit", { oldPath: link, newPath: "new" })).toBe("deny")
   const copy = { operation: "copy" as const, oldPath: "target", path: "new" }
   expect(await request("edit", undefined, undefined, [copy])).toBe("allow")
+  const pair = { oldPath: copy.oldPath, path: copy.path }
+  expect(await request("edit", pair, undefined, [copy])).toBe("allow")
+  expect(await request("move", pair, undefined, [copy])).toBe("deny")
+  expect(await request("edit", pair, undefined, [{ ...copy, path: "other" }])).toBe("deny")
   expect(await request("edit", undefined, undefined, [{ ...copy, oldPath: link }])).toBe("deny")
   expect(await request("edit", undefined, undefined, [copy, { ...copy, path: "new/file" }])).toBe("deny")
   const outsideMove = [{ oldPath: "target", path: "../outside" }]

@@ -83,7 +83,8 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     }
     else if (rawMove) {
       const change = object(Array.isArray(changes) && changes[0])
-      if (change.operation !== "move" || change.oldPath !== rawMove[0] || change.path !== rawMove[1]) return false
+      const matchingOperation = change.operation === "move" || (call.kind === "edit" && change.operation === "copy")
+      if (!matchingOperation || change.oldPath !== rawMove[0] || change.path !== rawMove[1]) return false
     }
     changeCount += Array.isArray(changes) && changes.length ? changes.length : 1
     if (Array.isArray(changes)) for (const item of changes) {
