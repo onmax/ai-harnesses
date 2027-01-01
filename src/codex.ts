@@ -30,12 +30,14 @@ async function inspect(options: CodexLaunch) {
   const rpc = connectCodex(options)
   try {
     await rpc.initialize()
-    const { account, requiresOpenaiAuth } = await rpc.request("account/read", { refreshToken: false })
+    const [{ account, requiresOpenaiAuth }, limits, models] = await Promise.all([
+      rpc.request("account/read", { refreshToken: false }),
+      rpc.request("account/rateLimits/read", {}).catch(() => undefined),
+      catalog(rpc).catch(() => undefined),
+    ])
     const status = account || requiresOpenaiAuth === false ? "authenticated" : "unauthenticated"
-    const limits = await rpc.request("account/rateLimits/read", {}).catch(() => undefined)
     const windows = codexWindows(limits)
     const unavailable = windows.length ? undefined : { reason: limits ? "unsupported" as const : "probeFailed" as const }
-    const models = await catalog(rpc).catch(() => undefined)
     options.signal?.throwIfAborted()
     const checkedAt = new Date().toISOString()
     return {
