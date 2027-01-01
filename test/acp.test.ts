@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import { tmpdir } from "node:os"
@@ -248,6 +248,12 @@ test("allows unattended edits only when every path stays in the workspace", asyn
     expect(await request("move", { [from]: "../outside", [to]: "src/new" })).toBe("deny")
   }
   expect(await request("move", { oldPath: "src/file", newPath: "src/new" }, [{ path: "../outside" }])).toBe("deny")
+  const outside = await fixture()
+  const link = join(outside.cwd, "link")
+  await writeFile(join(cwd, "target"), "")
+  await symlink(join(cwd, "target"), link)
+  expect(await request("move", { from: link, to: "new" })).toBe("deny")
+  expect(await request("move", { from: "target", to: link })).toBe("deny")
   // Without one clear pair of paths, the destination is unknown.
   expect(await request("move", undefined, [{ path: "src/file" }])).toBe("deny")
   expect(await request("move", { path: "src/file" })).toBe("deny")

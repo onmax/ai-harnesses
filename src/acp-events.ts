@@ -8,10 +8,12 @@ import type { CreateElicitationRequest, CreateElicitationResponse, PromptRespons
 import { unrestricted } from "./acp-launch.js"
 import { eventQueue, object, string, type OpenOptions } from "./shared.js"
 
-function insideWorkspace(cwd: string, value: unknown) {
+function insideWorkspace(cwd: string, value: unknown, move = false): boolean {
   if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.split(/[\\/]/).includes("..")) return false
   if (!isAbsolute(value) && (/^(~|[a-z][a-z0-9+.-]*:)/i.test(value) || (sep === "/" && value.includes("\\")))) return false
   let path = resolve(cwd, value)
+  // A rename changes the directory entry even when the final symlink points inside.
+  if (move && !insideWorkspace(cwd, dirname(path))) return false
   try {
     while (!lstatSync(path, { throwIfNoEntry: false })) {
       const parent = dirname(path)
@@ -52,7 +54,7 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
       if (change.operation === "move") paths.push(change.oldPath)
     }
   }
-  return paths.length > 0 && paths.length <= 256 && paths.every(path => insideWorkspace(options.cwd, path))
+  return paths.length > 0 && paths.length <= 256 && paths.every(path => insideWorkspace(options.cwd, path, call.kind === "move"))
 }
 
 export function acpEvents(options: OpenOptions) {
