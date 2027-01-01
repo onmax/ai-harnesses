@@ -29,6 +29,7 @@ async function forward(line) {
     console.log(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }))
     return
   }
+  let answered = false
   try {
     const response = await fetch(process.env.MCP_ENDPOINT, { method: "POST", headers, body: line, redirect: "error" })
     const type = (response.headers.get("content-type") ?? "").toLowerCase()
@@ -48,24 +49,30 @@ async function forward(line) {
     if (session) headers["mcp-session-id"] = session
     if (response.status === 202 || !response.body) return
     const deliver = message => {
+      if (message.id === request.id && !message.method) {
+        if (answered) return
+        answered = true
+      }
       if (request.method === "initialize" && message.result?.protocolVersion) headers["mcp-protocol-version"] = message.result.protocolVersion
       console.log(JSON.stringify(message))
     }
     if (!type.includes("text/event-stream")) return deliver(await response.json())
     const input = text(response.body)
     const data = []
+    const flush = () => {
+      const payload = data.join("\n")
+      data.length = 0
+      if (payload) deliver(JSON.parse(payload))
+    }
     try {
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
         if (line.startsWith("data:")) data.push(line.slice(line[5] === " " ? 6 : 5))
-        if (line === "" && data.length) {
-          const payload = data.join("\n")
-          data.length = 0
-          if (payload) deliver(JSON.parse(payload))
-        }
+        if (line === "") flush()
       }
+      flush()
     } finally { input.destroy() }
   } catch (error) {
-    if (request.id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }))
+    if (request.id !== undefined && !answered) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }))
   }
 }
 for await (const line of createInterface({ input: text(Readable.toWeb(process.stdin)), crlfDelay: Infinity })) if (line.trim()) void forward(line)

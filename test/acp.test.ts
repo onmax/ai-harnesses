@@ -137,8 +137,12 @@ test.each([
   { eol: "\n", malformed: false },
   { eol: "\r", malformed: false },
   { eol: "\r\n", malformed: false },
+  { eol: "\n", malformed: false, last: "" },
+  { eol: "\n", malformed: false, last: "\n\ndata:" },
+  { eol: "\n", malformed: false, last: '\n\ndata: {"jsonrpc":"2.0","id":1' },
+  { eol: "\n", malformed: false, last: '\n\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}' },
   { eol: "\n", malformed: true },
-])("runs the stdio bridge with SSE %j", async ({ eol, malformed }) => {
+])("runs the stdio bridge with SSE %j", async ({ eol, malformed, last = eol + eol }) => {
   const server = createServer((request, response) => {
     if (request.headers.authorization !== "Bearer fixture") return response.writeHead(401).end()
     response.writeHead(200, { "content-type": "text/event-stream" })
@@ -147,7 +151,7 @@ test.each([
       return
     }
     response.write([": keep-alive", "", "id: 1", "data: ", "", "event: message", ""].join(eol))
-    response.end(['data:{"jsonrpc":"2.0",', 'data: "id":1,"result":{"tools":[]}}', "", ""].join(eol))
+    response.end(['data:{"jsonrpc":"2.0",', 'data: "id":1,"result":{"tools":[]}}'].join(eol) + last)
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
