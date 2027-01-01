@@ -4,6 +4,7 @@
  */
 import { lstatSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import type { CreateElicitationRequest, CreateElicitationResponse, PromptResponse, RequestPermissionRequest, RequestPermissionResponse, SessionUpdate } from "@agentclientprotocol/sdk/unstable"
 import { unrestricted } from "./acp-launch.js"
 import { eventQueue, object, string, type OpenOptions } from "./shared.js"
@@ -66,6 +67,7 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     ...(call.locations ?? []).map(location => location.path),
     ...keys.flatMap(key => key in input ? [input[key]] : []),
   ]
+  const rawMove = hasMove && keys.map(key => input[key])
   let changeCount = 0
   const diffs = call._meta?.[diffsKey]
   for (const item of Array.isArray(diffs) ? diffs : call.content ?? []) {
@@ -74,11 +76,16 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     paths.push(part.path)
     const changes = part.changes
     if (changes !== undefined && !Array.isArray(changes)) return false
+    if (rawMove) {
+      const change = object(Array.isArray(changes) && changes[0])
+      if (change.operation !== "move" || change.oldPath !== rawMove[0] || change.path !== rawMove[1]) return false
+    }
     changeCount += Array.isArray(changes) && changes.length ? changes.length : 1
     if (Array.isArray(changes)) for (const item of changes) {
       const change = object(item)
       paths.push(change.path)
       if (change.operation === "move") {
+        if (!rawMove && keys.some(key => key in input && input[key] !== change.oldPath && input[key] !== change.path)) return false
         hasMove = true
         paths.push(change.oldPath)
       }
@@ -91,21 +98,36 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
 
 type PermissionCall = RequestPermissionRequest["toolCall"]
 
-function permissionFields(call: PermissionCall, previous?: PermissionCall): PermissionCall {
+type PermissionFields = PermissionCall & { ambiguous: boolean }
+
+function reportedDiffs(call: PermissionCall) {
+  const diffs = call._meta?.[diffsKey]
+  return Array.isArray(diffs) ? diffs : (call.content ?? []).filter(part => part.type === "diff")
+}
+
+function permissionFields(call: PermissionCall, previous?: PermissionFields): PermissionFields {
+  const earlier = previous ? reportedDiffs(previous) : []
+  const current = reportedDiffs(call)
+  const diffs = isDeepStrictEqual(earlier, current) ? earlier : earlier.concat(current)
+  const locations = [...previous?.locations ?? [], ...call.locations ?? []]
+  // Conflicting inputs cannot safely replace earlier evidence for a pending tool.
+  const ambiguous = !!previous?.ambiguous || locations.length > 256 || diffs.length > 256
+    || (previous?.kind != null && call.kind != null && previous.kind !== call.kind)
+    || (previous?.rawInput != null && call.rawInput != null && !isDeepStrictEqual(previous.rawInput, call.rawInput))
   return {
     toolCallId: call.toolCallId,
     kind: call.kind ?? previous?.kind,
     rawInput: call.rawInput ?? previous?.rawInput,
-    locations: call.locations ?? previous?.locations,
-    content: call.content ?? previous?.content,
-    _meta: call.content == null ? previous?._meta : call._meta,
+    locations: locations.slice(0, 256),
+    _meta: { [diffsKey]: diffs.slice(0, 256) },
+    ambiguous,
   }
 }
 
 export function acpEvents(options: OpenOptions) {
   const queue = eventQueue()
   const { emit } = queue
-  const tools = new Map<string, { name: string, title?: string, input: unknown, call: PermissionCall }>()
+  const tools = new Map<string, { name: string, title?: string, input: unknown, call: PermissionFields }>()
   const pending = new Set<string>()
   let cancelled = false
   let message = crypto.randomUUID()
@@ -169,7 +191,7 @@ export function acpEvents(options: OpenOptions) {
     const id = crypto.randomUUID()
     const cancel = { outcome: { outcome: "cancelled" as const } }
     if (cancelled || queue.done) return cancel
-    let approved = autoApprove(options, toolCall)
+    let approved = fields.ambiguous ? unrestricted(options) : autoApprove(options, toolCall)
     if (!approved && options.approvalPolicy !== "never") {
       pending.add(id)
       const answer = await queue.request({ type: "approval", id, name: toolCall.name ?? toolCall.title ?? toolCall.kind ?? "tool", input: toolCall.rawInput, reason: toolCall.title ?? undefined })

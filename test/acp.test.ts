@@ -247,7 +247,7 @@ test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-R
   expect(replies).toHaveLength(6)
 })
 
-test.each(["request", "update", "local", "incomplete"])("checks move diff paths over ACP for %s", async scenario => {
+test.each(["request", "update", "local", "incomplete", "empty"])("checks move diff paths over ACP for %s", async scenario => {
   const { cwd } = await fixture()
   const { client } = await import("@agentclientprotocol/sdk/unstable")
   const { acpEvents, preserveDiffChanges } = await import("../src/acp-events.js")
@@ -267,11 +267,11 @@ test.each(["request", "update", "local", "incomplete"])("checks move diff paths 
   ] }]
   const toolCall = { toolCallId: "t", title: "Edit", kind: "edit", rawInput: { path: "file" } }
   const sessionId = "session"
-  if (scenario === "update") await writer.write({ jsonrpc: "2.0", method: "session/update", params: {
+  if (scenario === "update" || scenario === "empty") await writer.write({ jsonrpc: "2.0", method: "session/update", params: {
     sessionId, update: { sessionUpdate: "tool_call", ...toolCall, content },
   } })
   await writer.write({ jsonrpc: "2.0", id: 1, method: "session/request_permission", params: {
-    sessionId, toolCall: scenario === "update" ? toolCall : { ...toolCall, content },
+    sessionId, toolCall: scenario === "update" ? toolCall : { ...toolCall, content: scenario === "empty" ? [] : content },
     options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }, { optionId: "deny", kind: "reject_once", name: "Deny" }],
   } })
   const response = await output.readable.getReader().read()
@@ -321,6 +321,10 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   if (process.platform !== "win32") {
     const sub = await mkdtemp(join(cwd, "sub-"))
     await symlink("..", join(sub, "link"))
+    const raw = { from: join(sub, "link"), to: "link" }
+    expect(await request("move", raw, undefined, [{ oldPath: raw.from, path: raw.to }])).toBe("allow")
+    expect(await request("move", raw, undefined, [{ oldPath: "target", path: "link/file" }])).toBe("deny")
+    expect(await request("move", raw, undefined, [])).toBe("deny")
     expect(await request("edit", undefined, undefined, [
       { oldPath: join(sub, "link"), path: "link" },
       { oldPath: "target", path: "link/file" },
