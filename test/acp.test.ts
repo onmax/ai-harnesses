@@ -278,6 +278,27 @@ test.each(["request", "update", "local", "incomplete", "empty"])("checks move di
   expect(response.value.result.outcome.optionId).toBe(scenario === "local" ? "allow" : "deny")
 })
 
+test.each([
+  ["target", "allow"],
+  ["source", "allow"],
+  ["other", "deny"],
+  ["../outside", "deny"],
+])("checks v1 previews for a local move at %s", async (path, expected) => {
+  const { cwd } = await fixture()
+  const { acpEvents } = await import("../src/acp-events.js")
+  const turn = acpEvents({
+    cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
+  })
+  const { outcome } = await turn.permission({
+    sessionId: "session", toolCall: {
+      kind: "move", toolCallId: "t", rawInput: { from: "source", to: "target" },
+      content: [{ type: "diff", path, newText: "" }],
+    },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
+  })
+  expect(outcome).toMatchObject({ optionId: expected })
+})
+
 test("allows unattended edits only when every path stays in the workspace", async () => {
   const { cwd } = await fixture()
   const { acpEvents } = await import("../src/acp-events.js")
@@ -285,7 +306,7 @@ test("allows unattended edits only when every path stays in the workspace", asyn
     cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
   })
   let sequence = 0
-  const request = async (kind: "edit" | "move" | "delete" | undefined, rawInput?: unknown, locations?: { path: string }[], moves?: { oldPath: string, path: string }[], toolCallId = String(++sequence)) => {
+  const request = async (kind: "edit" | "move" | "delete" | undefined, rawInput?: unknown, locations?: { path: string }[], moves?: { operation?: "move" | "copy", oldPath: string, path: string }[], toolCallId = String(++sequence)) => {
     const content = moves && [{ type: "diff" as const, path: "target", newText: "", changes: moves.map(move => ({ operation: "move" as const, ...move })) }]
     const { outcome } = await turn.permission({
       sessionId: "session", toolCall: { kind, toolCallId, rawInput, locations, content },
@@ -309,6 +330,10 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect(await request("delete", { path: "target" })).toBe("allow")
   expect(await request("delete", { path: link })).toBe("deny")
   expect(await request("edit", { oldPath: link, newPath: "new" })).toBe("deny")
+  const copy = { operation: "copy" as const, oldPath: "target", path: "new" }
+  expect(await request("edit", undefined, undefined, [copy])).toBe("allow")
+  expect(await request("edit", undefined, undefined, [{ ...copy, oldPath: link }])).toBe("deny")
+  expect(await request("edit", undefined, undefined, [copy, { ...copy, path: "new/file" }])).toBe("deny")
   const outsideMove = [{ oldPath: "target", path: "../outside" }]
   expect(await request("edit", { path: "target" }, undefined, outsideMove, "retry")).toBe("deny")
   expect(await request("edit", { path: "target" }, undefined, undefined, "retry")).toBe("deny")

@@ -59,8 +59,8 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
   const moveInput = ["source", "destination", "from", "to", "oldPath", "newPath"].some(key => key in input)
   if (["read", "search", "think"].includes(call.kind ?? "")) return !moveInput && !reportedDiffs(call).length
   if (options.runtimeMode !== "auto-accept-edits" || options.sandboxPolicy || !["edit", "delete", "move"].includes(call.kind ?? "")) return false
-  let hasMove = call.kind === "move" || moveInput
-  const keys = hasMove
+  let hasPathPair = call.kind === "move" || moveInput
+  const keys = hasPathPair
     ? movePairs.find(pair => Object.keys(input).length === pair.length && pair.every(key => key in input))
     : ["path", "filePath", "file_path"]
   if (!keys) return false
@@ -68,7 +68,7 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     ...(call.locations ?? []).map(location => location.path),
     ...keys.flatMap(key => key in input ? [input[key]] : []),
   ]
-  const rawMove = hasMove && keys.map(key => input[key])
+  const rawMove = hasPathPair && keys.map(key => input[key])
   let changeCount = 0
   const diffs = call._meta?.[diffsKey]
   for (const item of Array.isArray(diffs) ? diffs : call.content ?? []) {
@@ -77,7 +77,11 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     paths.push(part.path)
     const changes = part.changes
     if (changes !== undefined && !Array.isArray(changes)) return false
-    if (rawMove) {
+    if (rawMove && changes === undefined) {
+      // A v1 preview names only the file whose contents it shows.
+      if (typeof part.newText !== "string" || !rawMove.includes(part.path)) return false
+    }
+    else if (rawMove) {
       const change = object(Array.isArray(changes) && changes[0])
       if (change.operation !== "move" || change.oldPath !== rawMove[0] || change.path !== rawMove[1]) return false
     }
@@ -85,15 +89,15 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     if (Array.isArray(changes)) for (const item of changes) {
       const change = object(item)
       paths.push(change.path)
-      if (change.operation === "move") {
+      if (change.operation === "move" || change.operation === "copy") {
         if (!rawMove && keys.some(key => key in input && input[key] !== change.oldPath && input[key] !== change.path)) return false
-        hasMove = true
+        hasPathPair = true
         paths.push(change.oldPath)
       }
     }
   }
-  // A rename can redirect later paths through a relocated relative symlink.
-  if (changeCount > 1 && hasMove) return false
+  // A rename or copy can redirect later paths through a relocated relative symlink.
+  if (changeCount > 1 && hasPathPair) return false
   return paths.length > 0 && paths.length <= 256 && paths.every(path => insideWorkspace(options.cwd, path))
 }
 
