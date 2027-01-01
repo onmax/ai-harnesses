@@ -2,10 +2,10 @@
  * Claude Code's native streaming CLI protocol. Credentials and MCP headers
  * stay in the launch environment and the initialize request, off argv.
  */
-import { createInterface } from "node:readline"
 import { claudeWindows } from "./usage-limits.js"
 import type { HarnessMcpServer } from "./index.js"
 import { claudeEvents } from "./claude-events.js"
+import { jsonLines } from "./json-lines.js"
 import { attachments, configure, startupLifetime, startupMcp, inspectError, invalidReply, launchProcess, object, string, type Driver, type InspectOptions, type OpenOptions } from "./shared.js"
 
 class MissingConversation extends Error {}
@@ -29,8 +29,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     active?.fail(error)
   }
   void process.spawned.catch(fail)
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  lines.on("error", fail)
+  child.stdout.on("error", fail)
   let tail = ""
   child.stderr.on("data", chunk => {
     if (active) return
@@ -40,8 +39,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
       fail(new Error("Claude Code does not support --await-initialize. Update Claude Code and retry."))
     }
   })
-  lines.on("close", () => fail(new Error(`Claude Code disconnected. Run ${command} in a terminal to check for startup errors.`)))
-  lines.on("line", line => {
+  jsonLines(child.stdout, line => {
     try {
       const frame = object(JSON.parse(line))
       if (!active && frame.type === "result" && frame.is_error !== false && Array.isArray(frame.errors)) {
@@ -57,7 +55,7 @@ function connect(options: InspectOptions, args: string[], cwd?: string) {
     catch (error) {
       fail(invalidReply(error, "Claude Code"))
     }
-  })
+  }, () => fail(new Error(`Claude Code disconnected. Run ${command} in a terminal to check for startup errors.`)))
   function send(frame: object) {
     options.signal?.throwIfAborted()
     if (failure) throw failure

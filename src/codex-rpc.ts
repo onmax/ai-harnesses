@@ -3,8 +3,8 @@
  * Match replies by ID and keep notifications in wire order, including those
  * sent before a turn/start reply. Only the caller's environment reaches Codex.
  */
-import { createInterface } from "node:readline"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
+import { jsonLines } from "./json-lines.js"
 import { agentCloser, invalidReply, spawnAgent } from "./shared.js"
 
 export interface CodexLaunch {
@@ -51,10 +51,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
   child.on("error", fail)
   child.stdin.on("error", fail)
   child.stdout.on("error", fail)
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  lines.on("error", fail)
-  lines.on("close", () => fail(new Error(`Codex app-server disconnected. Run ${command} app-server in a terminal to check for startup errors.`)))
-  lines.on("line", (line) => {
+  jsonLines(child.stdout, line => {
     if (failure) return
     try {
       const frame = record(JSON.parse(line))
@@ -77,7 +74,7 @@ export function connectCodex({ command, args, environment, signal }: CodexLaunch
     catch (error) {
       fail(invalidReply(error, "Codex app-server"))
     }
-  })
+  }, () => fail(new Error(`Codex app-server disconnected. Run ${command} app-server in a terminal to check for startup errors.`)))
   function send(frame: object) {
     if (failure) throw failure
     child.stdin.write(JSON.stringify(frame) + "\n")

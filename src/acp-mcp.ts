@@ -13,6 +13,10 @@ const headers = {
   accept: "application/json, text/event-stream",
   authorization: process.env.MCP_AUTHORIZATION,
 }
+// node:readline also ends a line at U+2028 and U+2029, which JSON allows inside strings. Escape them first.
+const text = stream => Readable.fromWeb(stream.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+  transform(chunk, output) { output.enqueue(chunk.replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")) },
+})))
 async function forward(line) {
   let request
   try {
@@ -48,7 +52,7 @@ async function forward(line) {
       console.log(JSON.stringify(message))
     }
     if (!type.includes("text/event-stream")) return deliver(await response.json())
-    const input = Readable.fromWeb(response.body.pipeThrough(new TextDecoderStream()))
+    const input = text(response.body)
     const data = []
     try {
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
@@ -64,7 +68,7 @@ async function forward(line) {
     if (request.id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }))
   }
 }
-for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) if (line.trim()) void forward(line)
+for await (const line of createInterface({ input: text(Readable.toWeb(process.stdin)), crlfDelay: Infinity })) if (line.trim()) void forward(line)
 `
 
 export async function mcpServers(options: OpenOptions, signal: AbortSignal, http: boolean): Promise<McpServer[]> {
