@@ -28,6 +28,28 @@ function insideWorkspace(cwd: string, value: unknown, move = false): boolean {
   }
 }
 
+// ACP v1 strips extension fields from diffs. Carry changes through SDK validation
+// in the supported metadata field, then check every path before approval.
+const changesKey = "ai-harnesses/changes"
+
+export function preserveDiffChanges<T>(readable: ReadableStream<T>) {
+  return readable.pipeThrough(new TransformStream<T, T>({
+    transform(message, controller) {
+      const { method, params } = object(message)
+      const call = method === "session/update" ? object(params).update
+        : method === "session/request_permission" ? object(params).toolCall : undefined
+      const { content } = object(call)
+      if (Array.isArray(content)) for (const item of content) {
+        const part = object(item)
+        if (part.type === "diff" && "changes" in part) {
+          part._meta = { ...object(part._meta), [changesKey]: part.changes }
+        }
+      }
+      controller.enqueue(message)
+    },
+  }))
+}
+
 // The locations of a move can name only its source, so its input must be exactly one of these pairs.
 const movePairs = [["path", "destination"], ["source", "destination"], ["oldPath", "newPath"], ["oldPath", "path"], ["from", "to"]]
 
@@ -49,7 +71,8 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
   for (const part of call.content ?? []) {
     if (part.type !== "diff") continue
     paths.push(part.path)
-    const changes = object(part).changes
+    const changes = object(part).changes ?? part._meta?.[changesKey]
+    if (changes !== undefined && !Array.isArray(changes)) return false
     changeCount += Array.isArray(changes) && changes.length ? changes.length : 1
     if (Array.isArray(changes)) for (const item of changes) {
       const change = object(item)

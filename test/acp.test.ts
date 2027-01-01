@@ -227,6 +227,37 @@ test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-R
   expect(replies).toHaveLength(5)
 })
 
+test.each(["request", "update", "local"])("checks move diff paths over ACP for %s", async scenario => {
+  const { cwd } = await fixture()
+  const { client } = await import("@agentclientprotocol/sdk/unstable")
+  const { acpEvents, preserveDiffChanges } = await import("../src/acp-events.js")
+  const turn = acpEvents({
+    cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
+  })
+  const input = new TransformStream()
+  const output = new TransformStream()
+  const connection = client({ name: "test" })
+    .onNotification("session/update", ({ params }) => turn.update(params.update))
+    .onRequest("session/request_permission", ({ params }) => turn.permission(params))
+    .connect({ readable: preserveDiffChanges(input.readable), writable: output.writable })
+  onTestFinished(() => connection.close())
+  const writer = input.writable.getWriter()
+  const content = [{ type: "diff", path: "file", newText: "", changes: [
+    { operation: "move", oldPath: "file", path: scenario === "local" ? "new" : "../outside" },
+  ] }]
+  const toolCall = { toolCallId: "t", title: "Edit", kind: "edit", rawInput: { path: "file" } }
+  const sessionId = "session"
+  if (scenario === "update") await writer.write({ jsonrpc: "2.0", method: "session/update", params: {
+    sessionId, update: { sessionUpdate: "tool_call", ...toolCall, content },
+  } })
+  await writer.write({ jsonrpc: "2.0", id: 1, method: "session/request_permission", params: {
+    sessionId, toolCall: scenario === "update" ? toolCall : { ...toolCall, content },
+    options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }, { optionId: "deny", kind: "reject_once", name: "Deny" }],
+  } })
+  const response = await output.readable.getReader().read()
+  expect(response.value.result.outcome.optionId).toBe(scenario === "local" ? "allow" : "deny")
+})
+
 test("allows unattended edits only when every path stays in the workspace", async () => {
   const { cwd } = await fixture()
   const { acpEvents } = await import("../src/acp-events.js")
