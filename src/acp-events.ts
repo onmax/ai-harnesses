@@ -30,7 +30,7 @@ function insideWorkspace(cwd: string, value: unknown, move = false): boolean {
 
 // ACP v1 strips extension fields from diffs. Carry changes through SDK validation
 // in the supported metadata field, then check every path before approval.
-const changesKey = "ai-harnesses/changes"
+const diffsKey = "ai-harnesses/diffs"
 
 export function preserveDiffChanges<T>(readable: ReadableStream<T>) {
   return readable.pipeThrough(new TransformStream<T, T>({
@@ -38,12 +38,11 @@ export function preserveDiffChanges<T>(readable: ReadableStream<T>) {
       const { method, params } = object(message)
       const call = method === "session/update" ? object(params).update
         : method === "session/request_permission" ? object(params).toolCall : undefined
-      const { content } = object(call)
-      if (Array.isArray(content)) for (const item of content) {
-        const part = object(item)
-        if (part.type === "diff" && "changes" in part) {
-          part._meta = { ...object(part._meta), [changesKey]: part.changes }
-        }
+      const tool = object(call)
+      // Validation can drop an entire incomplete diff, so keep its paths on the tool.
+      if (Array.isArray(tool.content)) {
+        const diffs = tool.content.filter(item => object(item).type === "diff")
+        tool._meta = { ...object(tool._meta), [diffsKey]: diffs }
       }
       controller.enqueue(message)
     },
@@ -68,10 +67,12 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
   ]
   const movePaths: unknown[] = []
   let changeCount = 0
-  for (const part of call.content ?? []) {
+  const diffs = call._meta?.[diffsKey]
+  for (const item of Array.isArray(diffs) ? diffs : call.content ?? []) {
+    const part = object(item)
     if (part.type !== "diff") continue
     paths.push(part.path)
-    const changes = object(part).changes ?? part._meta?.[changesKey]
+    const changes = part.changes
     if (changes !== undefined && !Array.isArray(changes)) return false
     changeCount += Array.isArray(changes) && changes.length ? changes.length : 1
     if (Array.isArray(changes)) for (const item of changes) {
@@ -97,6 +98,7 @@ function permissionFields(call: PermissionCall, previous?: PermissionCall): Perm
     rawInput: call.rawInput ?? previous?.rawInput,
     locations: call.locations ?? previous?.locations,
     content: call.content ?? previous?.content,
+    _meta: call.content == null ? previous?._meta : call._meta,
   }
 }
 

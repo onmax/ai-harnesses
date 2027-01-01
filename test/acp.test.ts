@@ -227,7 +227,7 @@ test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-R
   expect(replies).toHaveLength(5)
 })
 
-test.each(["request", "update", "local"])("checks move diff paths over ACP for %s", async scenario => {
+test.each(["request", "update", "local", "incomplete"])("checks move diff paths over ACP for %s", async scenario => {
   const { cwd } = await fixture()
   const { client } = await import("@agentclientprotocol/sdk/unstable")
   const { acpEvents, preserveDiffChanges } = await import("../src/acp-events.js")
@@ -242,7 +242,7 @@ test.each(["request", "update", "local"])("checks move diff paths over ACP for %
     .connect({ readable: preserveDiffChanges(input.readable), writable: output.writable })
   onTestFinished(() => connection.close())
   const writer = input.writable.getWriter()
-  const content = [{ type: "diff", path: "file", newText: "", changes: [
+  const content = [{ type: "diff", ...(scenario === "incomplete" ? {} : { path: "file", newText: "" }), changes: [
     { operation: "move", oldPath: "file", path: scenario === "local" ? "new" : "../outside" },
   ] }]
   const toolCall = { toolCallId: "t", title: "Edit", kind: "edit", rawInput: { path: "file" } }
