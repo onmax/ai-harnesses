@@ -54,6 +54,7 @@ test("passes inline images, MCP headers and Skill roots and steers only the curr
     mcp: async () => ({ endpoint: "http://localhost/mcp", authorizationHeader: "Bearer fixture" }),
   })
   expect(session.resumed).toBe(true)
+  await writeFile(join(session.attachmentsDirectory, "pic.detail.png"), "other")
   await writeFile(join(session.attachmentsDirectory, "pic.png"), "image")
   const turn = await session.start({ text: "Hello", attachments: [{ id: "pic", type: "image", name: "test", mimeType: "image/png", sizeBytes: 5 }] })
   expect(await turn.steer("more")).toBe("accepted")
