@@ -275,6 +275,32 @@ test("parses SSE frames when CRLF pairs split across stream chunks", async () =>
   ])
 })
 
+test("reads an 8 MB event that arrives in 1 KB chunks without rescanning it", async () => {
+  const output = "x".repeat(8 * 1024 * 1024)
+  const part = { type: "tool", callID: "c1", tool: "read", sessionID: "s1", state: { status: "completed", output } }
+  const bytes = new TextEncoder().encode([
+    { type: "message.part.updated", properties: { sessionID: "s1", part } },
+    { type: "session.idle", properties: { sessionID: "s1" } },
+  ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""))
+  let offset = 0
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (offset >= bytes.length) return controller.close()
+      controller.enqueue(bytes.subarray(offset, offset += 1024))
+    },
+  })
+  const started = performance.now()
+  const turn = openCodeTurn(
+    { signal: new AbortController().signal, v2: false, external: undefined, prefix: "", subscribe: async () => stream, json: async () => ({}), close: async () => {} },
+    "s1", undefined, "hi", [], true,
+  )
+  const events = await collect(turn.events)
+  expect(events.map(event => event.type)).toEqual(["tool-start", "tool-end", "terminal"])
+  expect(events[1]).toMatchObject({ output })
+  // Rescanning took about 20 seconds here. One pass takes about 20 ms.
+  expect(performance.now() - started).toBeLessThan(5000)
+}, 60_000)
+
 test.each([false, true])("keeps partial text when the event stream disconnects (v2=%s)", async v2 => {
   const { agent } = await fixture(v2)
   const session = await agent.open()
