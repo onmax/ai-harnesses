@@ -20,7 +20,7 @@ function insideWorkspace(cwd: string, value: unknown, move = false): boolean {
       if (parent === path) return false
       path = parent
     }
-    const local = relative(realpathSync(cwd), realpathSync(path))
+    const local = relative(realpathSync.native(cwd), realpathSync.native(path))
     return !isAbsolute(local) && local !== ".." && !local.startsWith(".." + sep)
   }
   catch {

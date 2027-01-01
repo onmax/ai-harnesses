@@ -254,6 +254,11 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   await symlink(join(cwd, "target"), link)
   expect(await request("move", { from: link, to: "new" })).toBe("deny")
   expect(await request("move", { from: "target", to: link })).toBe("deny")
+  if (process.platform !== "win32") {
+    await symlink(await mkdtemp(join(outside.cwd, "subdir-")), join(cwd, "jump"))
+    await symlink("jump/..", join(cwd, "nested"))
+    expect(await request("move", { from: "target", to: "nested/new" })).toBe("deny")
+  }
   // Without one clear pair of paths, the destination is unknown.
   expect(await request("move", undefined, [{ path: "src/file" }])).toBe("deny")
   expect(await request("move", { path: "src/file" })).toBe("deny")
