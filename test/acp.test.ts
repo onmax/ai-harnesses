@@ -140,6 +140,8 @@ test.each([
   { eol: "\n", malformed: false, last: "" },
   { eol: "\n", malformed: false, last: "", prefix: 'data: {"jsonrpc":"2.0","id":1}\n\n' },
   { eol: "\n", malformed: false, last: "", prefix: 'data: {"jsonrpc":"2.0","id":1,"error":{}}\n\n' },
+  { eol: "\n", malformed: false, last: "", prefix: 'data: {"jsonrpc":"2.0","id":1,"result":null}\n\n' },
+  { eol: "\n", malformed: true, prefix: ": keep-alive\n\n" },
   { eol: "\n", malformed: true, last: "", incomplete: true },
   { eol: "\n", malformed: true, last: "" },
   { eol: "\n", malformed: false, last: "\n\ndata:" },
@@ -151,6 +153,7 @@ test.each([
     if (request.headers.authorization !== "Bearer fixture") return response.writeHead(401).end()
     response.writeHead(200, { "content-type": "text/event-stream" })
     if (malformed) {
+      if (prefix) return response.end(prefix)
       if (incomplete) return response.end('data: {"jsonrpc":"2.0","id":1}')
       if (last === "") return response.end('data: {"jsonrpc":"2.0","id":1')
       response.write("data: bad-json\n\n")
@@ -196,6 +199,11 @@ test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-R
         }))
         return
       }
+      if (rpc.method === "bad/error") {
+        response.writeHead(400, { "content-type": "application/json" })
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: {} }))
+        return
+      }
       if (rpc.method === "bad/gateway") {
         response.writeHead(502, { "content-type": "text/plain" })
         response.end("Bad Gateway")
@@ -224,6 +232,7 @@ test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-R
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
       JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call" }),
       JSON.stringify({ jsonrpc: "2.0", id: 3, method: "bad/gateway" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 4, method: "bad/error" }),
     ].join("\n") + "\n")
   })
   const replies = output.trim().split("\n").map(line => JSON.parse(line) as { id: number | null, result?: unknown, error?: unknown })
@@ -234,7 +243,8 @@ test("stdio bridge recovers from malformed stdin lines and preserves HTTP JSON-R
     { jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Missing required param: query", data: { field: "query" } } },
     { jsonrpc: "2.0", id: 3, error: { code: -32603, message: "MCP HTTP 502" } },
   ]))
-  expect(replies).toHaveLength(5)
+  expect(replies).toContainEqual({ jsonrpc: "2.0", id: 4, error: { code: -32603, message: "MCP HTTP 400" } })
+  expect(replies).toHaveLength(6)
 })
 
 test("allows unattended edits only when every path stays in the workspace", async () => {
