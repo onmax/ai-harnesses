@@ -284,7 +284,7 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const turn = acpEvents({
     cwd, threadId: "test", settings: {}, environment: {}, runtimeMode: "auto-accept-edits", approvalPolicy: "never", onConnect() {},
   })
-  const request = async (kind: "edit" | "move", rawInput?: unknown, locations?: { path: string }[], moves?: { oldPath: string, path: string }[]) => {
+  const request = async (kind: "edit" | "move" | "delete", rawInput?: unknown, locations?: { path: string }[], moves?: { oldPath: string, path: string }[]) => {
     const content = moves && [{ type: "diff" as const, path: "target", newText: "", changes: moves.map(move => ({ operation: "move" as const, ...move })) }]
     const { outcome } = await turn.permission({
       sessionId: "session", toolCall: { kind, toolCallId: "t", rawInput, locations, content },
@@ -295,6 +295,7 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   expect(await request("edit", { path: "src/file" })).toBe("allow")
   expect(await request("edit", { path: "../outside" })).toBe("deny")
   for (const [from, to] of [["path", "destination"], ["source", "destination"], ["oldPath", "newPath"], ["oldPath", "path"], ["from", "to"]]) {
+    expect(await request("edit", { [from]: "src/file", [to]: "../outside" })).toBe("deny")
     expect(await request("move", { [from]: "src/file", [to]: "src/new" })).toBe("allow")
     expect(await request("move", { [from]: "src/file", [to]: "../outside" })).toBe("deny")
     expect(await request("move", { [from]: "../outside", [to]: "src/new" })).toBe("deny")
@@ -304,6 +305,13 @@ test("allows unattended edits only when every path stays in the workspace", asyn
   const link = join(outside.cwd, "link")
   await writeFile(join(cwd, "target"), "")
   await symlink(join(cwd, "target"), link)
+  expect(await request("delete", { path: "target" })).toBe("allow")
+  expect(await request("delete", { path: link })).toBe("deny")
+  expect(await request("edit", { oldPath: link, newPath: "new" })).toBe("deny")
+  const deletion = { type: "diff" as const, path: "target", newText: "", changes: [{ operation: "delete", path: link }] }
+  turn.update({ sessionUpdate: "tool_call", toolCallId: "t", title: "Delete", kind: "edit", content: [deletion] })
+  expect(await request("edit")).toBe("deny")
+  turn.update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" })
   const editMove = (oldPath: string, path: string) => request("edit", undefined, undefined, [{ oldPath, path }])
   expect(await editMove("target", "new")).toBe("allow")
   expect(await editMove(link, "new")).toBe("deny")

@@ -8,12 +8,12 @@ import type { CreateElicitationRequest, CreateElicitationResponse, PromptRespons
 import { unrestricted } from "./acp-launch.js"
 import { eventQueue, object, string, type OpenOptions } from "./shared.js"
 
-function insideWorkspace(cwd: string, value: unknown, move = false): boolean {
+function insideWorkspace(cwd: string, value: unknown, checkParent = true): boolean {
   if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.split(/[\\/]/).includes("..")) return false
   if (!isAbsolute(value) && (/^(~|[a-z][a-z0-9+.-]*:)/i.test(value) || (sep === "/" && value.includes("\\")))) return false
   let path = resolve(cwd, value)
-  // A rename changes the directory entry even when the final symlink points inside.
-  if (move && !insideWorkspace(cwd, dirname(path))) return false
+  // Replacing, deleting or renaming a file changes the directory entry even when the final symlink points inside.
+  if (checkParent && !insideWorkspace(cwd, dirname(path), false)) return false
   try {
     while (!lstatSync(path, { throwIfNoEntry: false })) {
       const parent = dirname(path)
@@ -57,15 +57,15 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
   if (["read", "search", "think"].includes(call.kind ?? "")) return true
   if (options.runtimeMode !== "auto-accept-edits" || options.sandboxPolicy || !["edit", "delete", "move"].includes(call.kind ?? "")) return false
   const input = object(call.rawInput)
-  const keys = call.kind === "move"
+  let hasMove = call.kind === "move" || ["source", "destination", "from", "to", "oldPath", "newPath"].some(key => key in input)
+  const keys = hasMove
     ? movePairs.find(pair => Object.keys(input).length === pair.length && pair.every(key => key in input))
-    : ["path", "filePath", "file_path", "oldPath", "newPath"]
+    : ["path", "filePath", "file_path"]
   if (!keys) return false
   const paths = [
     ...(call.locations ?? []).map(location => location.path),
     ...keys.flatMap(key => key in input ? [input[key]] : []),
   ]
-  const movePaths: unknown[] = []
   let changeCount = 0
   const diffs = call._meta?.[diffsKey]
   for (const item of Array.isArray(diffs) ? diffs : call.content ?? []) {
@@ -77,16 +77,16 @@ function autoApprove(options: OpenOptions, call: RequestPermissionRequest["toolC
     changeCount += Array.isArray(changes) && changes.length ? changes.length : 1
     if (Array.isArray(changes)) for (const item of changes) {
       const change = object(item)
-      if (change.operation === "move") movePaths.push(change.oldPath, change.path)
-      else paths.push(change.path)
+      paths.push(change.path)
+      if (change.operation === "move") {
+        hasMove = true
+        paths.push(change.oldPath)
+      }
     }
   }
   // A rename can redirect later paths through a relocated relative symlink.
-  if (changeCount > 1 && (call.kind === "move" || movePaths.length)) return false
-  const count = paths.length + movePaths.length
-  return count > 0 && count <= 256
-    && movePaths.every(path => insideWorkspace(options.cwd, path, true))
-    && paths.every(path => insideWorkspace(options.cwd, path, call.kind === "move"))
+  if (changeCount > 1 && hasMove) return false
+  return paths.length > 0 && paths.length <= 256 && paths.every(path => insideWorkspace(options.cwd, path))
 }
 
 type PermissionCall = RequestPermissionRequest["toolCall"]
