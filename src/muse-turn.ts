@@ -4,7 +4,7 @@
  * and keep the latest approval requirement for each outstanding request.
  */
 import type { HarnessEvent, Turn } from "./index.js"
-import { count, eventQueue, object, string, type OpenOptions } from "./shared.js"
+import { count, eventQueue, newText, object, string, type OpenOptions } from "./shared.js"
 import type { Frame } from "./stdio-rpc.js"
 
 type Command = (method: string, params: object) => Promise<Frame>
@@ -119,7 +119,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
           else {
             const full = previous.summary.map(parts => parts.join("")).join("\n")
             previous.summaryLen = full.length
-            const suffix = full.slice(previous.emittedLen)
+            const suffix = newText(full, previous.emittedLen)
             previous.emittedLen = full.length
             emitText(previous.frame.kind, key, suffix)
           }
@@ -163,7 +163,7 @@ export function museTurn(sessionId: string, id: string, command: Command, option
       output,
     })
     if (item.kind === "agentMessage" || item.kind === "reasoning") {
-      emitText(item.kind, key, fullText.slice(prevEmitted))
+      emitText(item.kind, key, newText(fullText, prevEmitted))
     }
     else if (item.kind === "workflow" || item.kind === "subagent") {
       hasSubagents = true

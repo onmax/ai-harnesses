@@ -99,6 +99,16 @@ export function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
+/**
+ * `value.slice(from)` for a snapshot that repeats text already sent. V8 keeps the whole
+ * snapshot in memory while a slice of it is in use, so a short slice of a large one is
+ * copied. Splitting into UTF-16 units also preserves half of a surrogate pair.
+ */
+export function newText(value: string, from: number) {
+  const text = value.slice(from)
+  return from > text.length ? text.split("").join("") : text
+}
+
 export function inspectError(error: unknown, signal?: AbortSignal): HarnessInspection {
   signal?.throwIfAborted()
   return {
