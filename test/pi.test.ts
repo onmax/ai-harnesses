@@ -43,8 +43,10 @@ test("Pi streams through agent_end, passes images, steers and answers extension 
   const session = await agent.open()
   onTestFinished(() => session.close())
   expect(session.cursor).toBe("/saved/file.jsonl")
-  await writeFile(join(session.attachmentsDirectory, "a.png"), "image")
-  const turn = await session.start({ text: "hello", attachments: [{ type: "image", id: "a", name: "a.png", mimeType: "image/png", sizeBytes: 5 }] })
+  const image = { type: "image" as const, id: "harness", name: "harness.png", mimeType: "image/png", sizeBytes: 5 }
+  await expect(session.start({ text: "hello", attachments: [image] })).rejects.toThrow("Missing attachment")
+  await writeFile(join(session.attachmentsDirectory, image.name), "image")
+  const turn = await session.start({ text: "hello", attachments: [image] })
   const seen = []
   for await (const event of turn.events) {
     seen.push(event)

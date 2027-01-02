@@ -6,7 +6,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { existsSync, readlinkSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, parse } from "node:path"
 import { ReadableStream, type ReadableStreamDefaultController } from "node:stream/web"
 import { setTimeout as sleep } from "node:timers/promises"
 import { promisify } from "node:util"
@@ -152,7 +152,7 @@ export function attachments() {
       const dir = await path
       const names = await readdir(dir)
       return Promise.all(files.map(async ({ id, mimeType }) => {
-        const name = names.find(file => file.startsWith(id + "."))
+        const name = names.find(file => parse(file).ext && parse(file).name === id)
         if (!name) throw new Error("Missing attachment")
         return { mimeType, data: await readFile(join(dir, name), "base64") }
       }))

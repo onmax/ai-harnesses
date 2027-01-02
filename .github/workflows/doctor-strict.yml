@@ -19,8 +19,8 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Check changed library code
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          # The event base can differ from the base used to create the checked-out merge.
+          BASE=$(git rev-parse --verify HEAD^1)
           git diff --quiet "$BASE" HEAD -- src && exit 0
           npx --yes vite-doctor@0.9.4 src --strict --no-cache --max-warnings 0 --since "$BASE" --format text
