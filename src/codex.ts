@@ -3,15 +3,12 @@
  * Codex's native thread ID. Only a missing rollout permits a fresh thread.
  * Images travel over stdin so the same input works through a remote launcher.
  */
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { connectCodex, identifier, record, type CodexConnection, type CodexLaunch } from "./codex-rpc.js"
 import { codexTurn, textInput } from "./codex-turn.js"
-import type { Harness, Session } from "./index.js"
+import type { Harness } from "./index.js"
 import { codexLaunch } from "./codex-home.js"
 import { codexWindows } from "./usage-limits.js"
-import { shareInspection, startupLifetime, startupMcp, inspectError, string, type Driver } from "./shared.js"
+import { attachments, shareInspection, startupLifetime, startupMcp, inspectError, string, type Driver } from "./shared.js"
 
 async function catalog(rpc: CodexConnection) {
   const models = []
@@ -63,33 +60,21 @@ const policies = {
   },
 }
 
-async function images(directory: string, attachments: Parameters<Session["start"]>[0]["attachments"]) {
-  if (!attachments?.length) return []
-  if (attachments.some(file => file.type === "file")) throw new Error("Codex accepts image attachments only")
-  const files = await readdir(directory)
-  return Promise.all(attachments.filter(file => /^image\/(gif|jpeg|png|webp)$/.test(file.mimeType)).map(async ({ id, mimeType }) => {
-    const file = files.find(name => name.startsWith(id + "."))
-    if (!file) throw new Error("Missing Codex image attachment")
-    const data = await readFile(join(directory, file), "base64")
-    return { type: "image", url: `data:${mimeType};base64,${data}` }
-  }))
-}
-
 export const nativeCodex = {
   inspect,
   async open(options) {
     const { cwd, model, cursor, skillRoots } = options
     const rpc = connectCodex(options, cwd)
-    const directory = mkdtemp(join(tmpdir(), "codex-attachments-"))
+    const files = attachments()
     let closing: Promise<void> | undefined
     const lifetime = startupLifetime(options, "Codex")
     function close() {
       lifetime.close()
-      return closing ??= Promise.all([rpc.close(), directory.then(path => rm(path, { recursive: true, force: true }))]).then(() => undefined)
+      return closing ??= Promise.all([rpc.close(), files.close()]).then(() => undefined)
     }
     options.onConnect({ close })
     try {
-      const attachmentsDirectory = await directory
+      const attachmentsDirectory = await files.path
       await rpc.initialize()
       const mcp = await startupMcp(options, lifetime.signal)
       const server = mcp?.name ?? "tools"
@@ -117,7 +102,8 @@ export const nativeCodex = {
         model: typeof result.model === "string" ? result.model : model,
         close,
         async start({ text, attachments }) {
-          const input = [textInput(text), ...await images(attachmentsDirectory, attachments)]
+          const images = await files.images(attachments?.filter(file => file.type === "file" || /^image\/(gif|jpeg|png|webp)$/.test(file.mimeType)))
+          const input = [textInput(text), ...images.map(({ mimeType, data }) => ({ type: "image", url: `data:${mimeType};base64,${data}` }))]
           const { turn } = await rpc.request("turn/start", {
             threadId, input, model, ...approvals, sandboxPolicy: options.sandboxPolicy ?? policy.sandboxPolicy,
           })

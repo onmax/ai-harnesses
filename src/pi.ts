@@ -3,7 +3,7 @@
  * Pi loads the tool policy and the optional HTTP server from a short-lived
  * extension. The authorization header stays out of argv and the extension.
  */
-import { writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { piTurn } from "./pi-turn.js"
 import { attachments, configure, startupLifetime, startupMcp, inspectError, object, string, type Driver } from "./shared.js"
@@ -59,7 +59,9 @@ export const nativePi: Driver = {
     options.onConnect({ close })
     try {
       const attachmentsDirectory = await files.path
-      const path = join(attachmentsDirectory, "harness.mjs")
+      const extensionDirectory = join(attachmentsDirectory, "extension")
+      await mkdir(extensionDirectory)
+      const path = join(extensionDirectory, "harness.mjs")
       await writeFile(path, extension)
       const mcp = await startupMcp(options, lifetime.signal)
       lifetime.signal.throwIfAborted()
